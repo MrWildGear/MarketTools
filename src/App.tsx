@@ -1,23 +1,24 @@
 import { useState, useEffect, useRef } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { invoke } from '@tauri-apps/api/core';
-import type { Profile, MarketData } from './lib/types';
+import type { Profile, MarketData, AutoCopyMode, ReferencePrices } from './lib/types';
 import { MainWindow } from './components/MainWindow';
 import { getDefaultProfile } from './lib/constants';
 
 interface AppSettings {
   selectedProfile: string;
   autoCopyEnabled: boolean;
-  autoCopyMode: 'sell' | 'buy' | 'sell95' | 'buy95';
+  autoCopyMode: AutoCopyMode;
 }
 
 function App() {
   const [profile, setProfile] = useState<Profile>(getDefaultProfile());
   const [profiles, setProfiles] = useState<string[]>([]);
   const [marketData, setMarketData] = useState<MarketData | null>(null);
+  const [reference, setReference] = useState<ReferencePrices | null>(null);
   const [status, setStatus] = useState<string>('');
   const [autoCopyEnabled, setAutoCopyEnabled] = useState(false);
-  const [autoCopyMode, setAutoCopyMode] = useState<'sell' | 'buy' | 'sell95' | 'buy95'>('sell');
+  const [autoCopyMode, setAutoCopyMode] = useState<AutoCopyMode>('sell');
   const hasLoadedSettings = useRef(false);
 
   useEffect(() => {
@@ -43,6 +44,12 @@ function App() {
     // Listen for market data updates
     const unlisten = listen<MarketData>('market-data', (event) => {
       setMarketData(event.payload);
+      setReference((prev) => (prev?.typeId === event.payload.typeId ? prev : null));
+    });
+
+    // Jita prices arrive a moment after the export
+    const unlistenRef = listen<ReferencePrices>('reference-prices', (event) => {
+      setReference(event.payload);
     });
 
     // Listen for status updates
@@ -53,6 +60,7 @@ function App() {
     return () => {
       unlisten.then((fn) => fn());
       unlistenStatus.then((fn) => fn());
+      unlistenRef.then((fn) => fn());
     };
   }, []);
 
@@ -83,7 +91,7 @@ function App() {
     return () => clearTimeout(timeoutId);
   }, [profile.profileName, autoCopyEnabled, autoCopyMode]);
 
-  const handleAutoCopyChange = (enabled: boolean, mode?: 'sell' | 'buy' | 'sell95' | 'buy95') => {
+  const handleAutoCopyChange = (enabled: boolean, mode?: AutoCopyMode) => {
     setAutoCopyEnabled(enabled);
     if (mode !== undefined) {
       setAutoCopyMode(mode);
@@ -102,6 +110,7 @@ function App() {
         profile={profile}
         profiles={profiles}
         marketData={marketData}
+        reference={reference?.typeId === marketData?.typeId ? reference : null}
         status={status}
         onProfileChange={handleProfileChange}
         onProfileUpdate={setProfile}

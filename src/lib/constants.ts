@@ -3,7 +3,7 @@ import { OrderRange } from './types';
 export const HUB_IDS = [60003760, 60004588, 60008494, 60011866, 60005686]; // Jita, Rens, Amarr, Dodixie, Hek
 
 export const ORDER_RANGE_OPTIONS = [
-  { value: OrderRange.HUB, label: 'Hubs (Station)' },
+  { value: OrderRange.HUB, label: 'Hub station (else system)' },
   { value: OrderRange.SYSTEM, label: 'System' },
   { value: OrderRange.ONEJUMP, label: '1 jump' },
   { value: OrderRange.TWOJUMP, label: '2 jumps' },
@@ -26,5 +26,8 @@ export function getDefaultProfile() {
     sellCustomBroker: 0.01,
     buyRange: OrderRange.HUB,
     sellRange: OrderRange.HUB,
+    brokerFeeBase: 3.0,
+    salesTaxBase: 7.5,
+    firesaleGap: 0.2,
   };
 }

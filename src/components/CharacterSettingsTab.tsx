@@ -25,17 +25,20 @@ export function CharacterSettingsTab({
       brokerRelations: 5,
       factionStanding: 0.0,
       corpStanding: 0.0,
+      brokerFeeBase: 3.0,
+      salesTaxBase: 7.5,
     });
   };
 
-  const brokerFee = (
-    3 -
-    (profile.brokerRelations * 0.3 +
-      profile.factionStanding * 0.03 +
-      profile.corpStanding * 0.02)
+  const brokerFee = Math.max(
+    0,
+    profile.brokerFeeBase -
+      (profile.brokerRelations * 0.3 +
+        profile.factionStanding * 0.03 +
+        profile.corpStanding * 0.02)
   ).toFixed(2);
 
-  const salesTax = (0.075 * (1 - profile.accounting * 0.11)).toFixed(2);
+  const salesTax = (profile.salesTaxBase * (1 - profile.accounting * 0.11)).toFixed(3);
 
   return (
     <div className="flex flex-col gap-4 p-6">
@@ -119,6 +122,34 @@ export function CharacterSettingsTab({
                 value={profile.factionStanding}
                 onChange={(e) =>
                   updateField('factionStanding', parseFloat(e.target.value) || 0)
+                }
+              />
+            </div>
+
+            <div className="space-y-2">
+              <Label htmlFor="broker-fee-base">Base Broker Fee (%)</Label>
+              <Input
+                id="broker-fee-base"
+                type="number"
+                min="0"
+                step="0.1"
+                value={profile.brokerFeeBase}
+                onChange={(e) =>
+                  updateField('brokerFeeBase', parseFloat(e.target.value) || 0)
+                }
+              />
+            </div>
+
+            <div className="space-y-2">
+              <Label htmlFor="sales-tax-base">Base Sales Tax (%)</Label>
+              <Input
+                id="sales-tax-base"
+                type="number"
+                min="0"
+                step="0.1"
+                value={profile.salesTaxBase}
+                onChange={(e) =>
+                  updateField('salesTaxBase', parseFloat(e.target.value) || 0)
                 }
               />
             </div>

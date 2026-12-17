@@ -4,7 +4,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc;
 use std::time::Duration;
-use tauri::{AppHandle, Emitter};
+use crate::market_source::{self, MarketServices};
+use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::RwLock;
 use tokio::time::sleep;
 use notify::{Config, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
@@ -96,6 +97,7 @@ pub async fn watch_market_logs(
                                         let item_name_clone = item_name.clone();
                                         market_data.item_name = item_name;
                                         app.emit("market-data", &market_data).ok();
+                                        spawn_reference_fetch(&app, market_data.type_id as i64);
                                         app.emit("status-update", format!("Processed: {}", item_name_clone))
                                             .ok();
                                     }
@@ -114,4 +116,18 @@ pub async fn watch_market_logs(
             }
         }
     }
+}
+
+/// Fetch Jita prices and item volume in the background and emit them as
+/// `reference-prices` once they arrive (the export is shown immediately).
+fn spawn_reference_fetch(app: &AppHandle, type_id: i64) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let services = app.state::<Arc<MarketServices>>().inner().clone();
+        let refs = market_source::fetch_reference(&services, type_id).await;
+        for e in &refs.errors {
+            eprintln!("{e}");
+        }
+        app.emit("reference-prices", &refs).ok();
+    });
 }

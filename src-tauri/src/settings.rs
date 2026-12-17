@@ -6,7 +6,7 @@ use std::path::PathBuf;
 pub struct AppSettings {
     pub selected_profile: String,
     pub auto_copy_enabled: bool,
-    pub auto_copy_mode: String, // "sell" | "buy" | "sell95" | "buy95"
+    pub auto_copy_mode: String, // "sell" | "buy"
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window_x: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -50,7 +50,12 @@ impl AppSettings {
         }
 
         let content = fs::read_to_string(path)?;
-        let settings: AppSettings = serde_json::from_str(&content)?;
+        let mut settings: AppSettings = serde_json::from_str(&content)?;
+        // The 95% confidence-interval modes were removed; fall back to plain best price.
+        settings.auto_copy_mode = match settings.auto_copy_mode.as_str() {
+            "buy" | "buy95" => "buy".to_string(),
+            _ => "sell".to_string(),
+        };
         Ok(settings)
     }
 }

@@ -27,11 +27,37 @@ export function TradeSettingsTab({
       buyCustomBroker: 0.01,
       useSellCustomBroker: false,
       sellCustomBroker: 0.01,
+      firesaleGap: 0.2,
     });
   };
 
   return (
     <div className="flex flex-col gap-4 p-6">
+      <Card>
+        <CardHeader>
+          <CardTitle>Firesale Detection</CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-2">
+          <Label htmlFor="firesale-gap">Flag lowest sell when it is this far under the next order</Label>
+          <div className="flex items-center gap-2">
+            <Input
+              id="firesale-gap"
+              type="number"
+              min="0"
+              max="100"
+              step="1"
+              value={+(profile.firesaleGap * 100).toFixed(2)}
+              onChange={(e) => updateField('firesaleGap', (parseFloat(e.target.value) || 0) / 100)}
+              className="w-20"
+            />
+            <Label>%</Label>
+          </div>
+          <p className="text-xs text-muted-foreground">
+            Orders below the Jita buy price are always flagged. Set 0 to turn off gap detection.
+          </p>
+        </CardContent>
+      </Card>
+
       <Card>
         <CardHeader>
           <CardTitle>Broker Settings</CardTitle>

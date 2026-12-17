@@ -18,6 +18,27 @@ pub struct Profile {
     pub sell_custom_broker: f64,
     pub buy_range: u8,
     pub sell_range: u8,
+    /// Base NPC broker fee in percent before skills and standings.
+    #[serde(default = "default_broker_fee_base")]
+    pub broker_fee_base: f64,
+    /// Base sales tax in percent before Accounting.
+    #[serde(default = "default_sales_tax_base")]
+    pub sales_tax_base: f64,
+    /// Flag the lowest sell as a dump when it is this fraction under the next.
+    #[serde(default = "default_firesale_gap")]
+    pub firesale_gap: f64,
+}
+
+pub fn default_firesale_gap() -> f64 {
+    0.2
+}
+
+pub fn default_broker_fee_base() -> f64 {
+    3.0
+}
+
+pub fn default_sales_tax_base() -> f64 {
+    7.5
 }
 
 impl Profile {
@@ -37,6 +58,9 @@ impl Profile {
             sell_custom_broker: 0.01,
             buy_range: 0, // HUB
             sell_range: 0, // HUB
+            broker_fee_base: default_broker_fee_base(),
+            sales_tax_base: default_sales_tax_base(),
+            firesale_gap: default_firesale_gap(),
         }
     }
 

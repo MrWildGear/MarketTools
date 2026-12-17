@@ -1,5 +1,7 @@
 use crate::profile::Profile;
+use crate::market_source::MarketServices;
 use crate::settings::AppSettings;
+use crate::shipping::ShippingRoute;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 use std::sync::Arc;
@@ -22,6 +24,12 @@ pub struct ProfileDto {
     pub sell_custom_broker: f64,
     pub buy_range: u8,
     pub sell_range: u8,
+    #[serde(default = "crate::profile::default_broker_fee_base")]
+    pub broker_fee_base: f64,
+    #[serde(default = "crate::profile::default_sales_tax_base")]
+    pub sales_tax_base: f64,
+    #[serde(default = "crate::profile::default_firesale_gap")]
+    pub firesale_gap: f64,
 }
 
 impl From<Profile> for ProfileDto {
@@ -41,6 +49,9 @@ impl From<Profile> for ProfileDto {
             sell_custom_broker: profile.sell_custom_broker,
             buy_range: profile.buy_range,
             sell_range: profile.sell_range,
+            broker_fee_base: profile.broker_fee_base,
+            sales_tax_base: profile.sales_tax_base,
+            firesale_gap: profile.firesale_gap,
         }
     }
 }
@@ -62,6 +73,9 @@ impl From<ProfileDto> for Profile {
             sell_custom_broker: dto.sell_custom_broker,
             buy_range: dto.buy_range,
             sell_range: dto.sell_range,
+            broker_fee_base: dto.broker_fee_base,
+            sales_tax_base: dto.sales_tax_base,
+            firesale_gap: dto.firesale_gap,
         }
     }
 }
@@ -228,4 +242,97 @@ pub async fn select_log_path(app: AppHandle) -> Result<(), String> {
     }
 
     Ok(())
+}
+
+/// Profit and fees for listing a sell order at `sell_price` and a buy order at
+/// `buy_price`, using the given (possibly unsaved) profile.
+#[tauri::command]
+pub fn calculate_trade(
+    sell_price: f64,
+    buy_price: f64,
+    profile: ProfileDto,
+) -> crate::pricing::TradeCalc {
+    let profile: Profile = profile.into();
+    crate::pricing::calculate_trade(sell_price, buy_price, &profile)
+}
+
+#[tauri::command]
+pub async fn load_shipping_routes(app: AppHandle) -> Result<Vec<ShippingRoute>, String> {
+    let dir = get_app_data_dir(&app)?;
+    crate::shipping::load_routes(&dir).map_err(|e| format!("Failed to load routes: {}", e))
+}
+
+#[tauri::command]
+pub async fn save_shipping_routes(app: AppHandle, routes: Vec<ShippingRoute>) -> Result<(), String> {
+    let dir = get_app_data_dir(&app)?;
+    crate::shipping::save_routes(&dir, &routes).map_err(|e| format!("Failed to save routes: {}", e))
+}
+
+/// Profit from buying in Jita, hauling on `route`, and selling at `local_sell`.
+#[tauri::command]
+pub fn calculate_import(
+    jita_sell: f64,
+    volume: f64,
+    local_sell: f64,
+    quantity: f64,
+    route: ShippingRoute,
+    profile: ProfileDto,
+) -> crate::shipping::ImportCalc {
+    let profile: Profile = profile.into();
+    crate::shipping::calculate_import(jita_sell, volume, local_sell, quantity, &route, &profile)
+}
+
+/// Name of an NPC station (cached). Structures need a login (not yet supported).
+#[tauri::command]
+pub async fn location_name(
+    location_id: i64,
+    services: State<'_, Arc<MarketServices>>,
+) -> Result<String, String> {
+    services
+        .location(location_id)
+        .await
+        .map(|s| s.name)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn detect_firesale(input: crate::firesale::FiresaleInput) -> crate::firesale::FiresaleFlags {
+    crate::firesale::detect(&input)
+}
+
+#[tauri::command]
+pub async fn list_characters(
+    services: State<'_, Arc<MarketServices>>,
+) -> Result<Vec<crate::esi::auth::Character>, String> {
+    Ok(services.auth.characters().await)
+}
+
+/// Open the EVE login page in the browser and wait for the redirect.
+#[tauri::command]
+pub async fn esi_login(
+    app: AppHandle,
+    services: State<'_, Arc<MarketServices>>,
+) -> Result<crate::esi::auth::Character, String> {
+    use tauri_plugin_opener::OpenerExt;
+    services
+        .auth
+        .login(|url| {
+            app.opener()
+                .open_url(url, None::<&str>)
+                .map_err(|e| anyhow::anyhow!("could not open browser: {e}"))
+        })
+        .await
+        .map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+pub async fn esi_logout(
+    character_id: i64,
+    services: State<'_, Arc<MarketServices>>,
+) -> Result<(), String> {
+    services
+        .auth
+        .logout(character_id)
+        .await
+        .map_err(|e| e.to_string())
 }

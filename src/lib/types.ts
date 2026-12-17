@@ -21,7 +21,15 @@ export interface Profile {
   sellCustomBroker: number;
   buyRange: OrderRange;
   sellRange: OrderRange;
+  /** Base NPC broker fee in percent, before skills and standings. */
+  brokerFeeBase: number;
+  /** Base sales tax in percent, before Accounting. */
+  salesTaxBase: number;
+  /** Flag the lowest sell as a dump when it is this fraction under the next (0.2 = 20%). */
+  firesaleGap: number;
 }
+
+export type AutoCopyMode = 'sell' | 'buy';
 
 export interface MarketData {
   itemName: string;
@@ -30,12 +38,38 @@ export interface MarketData {
   buyPrice: number;
   sellOrderCount: number;
   buyOrderCount: number;
-  sellPrice95Ci: number;
-  buyPrice95Ci: number;
+  /** One tick under the lowest sell, -1 if no sell orders. */
+  suggestedSell: number;
+  /** One tick over the highest buy, -1 if no buy orders. */
+  suggestedBuy: number;
+  /** Station of the lowest in-range sell order, -1 if none. */
+  sellLocationId: number;
+  /** Second-lowest distinct in-range sell price, -1 if none. */
+  secondSellPrice: number;
   sellTotalQuantity: number;
   buyTotalQuantity: number;
   sellTotalIskValue: number;
   buyTotalIskValue: number;
+}
+
+export interface BookSummary {
+  locationId: number;
+  locationName: string;
+  bestSell: number;
+  secondSell: number;
+  bestBuy: number;
+  sellCount: number;
+  buyCount: number;
+  sellVolume: number;
+  buyVolume: number;
+}
+
+/** Jita prices and item volume, fetched from ESI after each export. */
+export interface ReferencePrices {
+  typeId: number;
+  jita: BookSummary | null;
+  volume: number | null;
+  errors: string[];
 }
 
 export interface CalculatedData {
@@ -46,4 +80,38 @@ export interface CalculatedData {
   markup: number;
   buyOrderCost: number;
   sellOrderCost: number;
+}
+
+export interface ShippingRoute {
+  name: string;
+  /** Station or structure IDs this route delivers to from Jita. */
+  destinationIds: number[];
+  destinationNames: string[];
+  iskPerM3: number;
+  /** Fraction of the Jita value, e.g. 0.01 = 1%. */
+  collateralPct: number;
+  /** Minimum fee per contract. */
+  minFee: number;
+}
+
+export interface ImportCalc {
+  shipCostPerUnit: number;
+  shipCostTotal: number;
+  landedCost: number;
+  revenue: number;
+  profitPerUnit: number;
+  profitTotal: number;
+  margin: number;
+  breakEvenSell: number;
+}
+
+export interface FiresaleFlags {
+  belowJitaBuy: boolean;
+  belowImportCost: boolean;
+  bigGap: boolean;
+  gapPct: number;
+  /** The lowest sell looks like a one-off, so the suggestion skips it. */
+  skipLowest: boolean;
+  /** Undercut of the next real order when skipLowest, else -1. */
+  suggestedSellSkipping: number;
 }

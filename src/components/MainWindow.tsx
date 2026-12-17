@@ -4,9 +4,12 @@ import { OverviewTab } from './OverviewTab';
 import { CharacterSettingsTab } from './CharacterSettingsTab';
 import { TradeSettingsTab } from './TradeSettingsTab';
 import { RangeSettingsTab } from './RangeSettingsTab';
+import { ShippingTab } from './ShippingTab';
+import { AccountTab } from './AccountTab';
+import { useShippingRoutes } from '@/lib/useShippingRoutes';
 import { ProfileSelector } from './ProfileSelector';
 import { StatusBar } from './StatusBar';
-import { Profile, MarketData } from '@/lib/types';
+import { Profile, MarketData, AutoCopyMode, ReferencePrices } from '@/lib/types';
 import { Button } from './ui/button';
 import { Save } from 'lucide-react';
 
@@ -14,19 +17,21 @@ interface MainWindowProps {
   profile: Profile;
   profiles: string[];
   marketData: MarketData | null;
+  reference: ReferencePrices | null;
   status: string;
   onProfileChange: (profileName: string) => void;
   onProfileUpdate: (profile: Profile) => void;
   onSaveProfile: () => void;
   autoCopyEnabled: boolean;
-  autoCopyMode: 'sell' | 'buy' | 'sell95' | 'buy95';
-  onAutoCopyChange: (enabled: boolean, mode?: 'sell' | 'buy' | 'sell95' | 'buy95') => void;
+  autoCopyMode: AutoCopyMode;
+  onAutoCopyChange: (enabled: boolean, mode?: AutoCopyMode) => void;
 }
 
 export function MainWindow({
   profile,
   profiles,
   marketData,
+  reference,
   status,
   onProfileChange,
   onProfileUpdate,
@@ -36,6 +41,7 @@ export function MainWindow({
   onAutoCopyChange,
 }: MainWindowProps) {
   const [currentTab, setCurrentTab] = useState('overview');
+  const { routes, saveRoutes } = useShippingRoutes();
 
   return (
     <div className="flex h-screen flex-col">
@@ -63,12 +69,16 @@ export function MainWindow({
               <TabsTrigger value="character">Character Settings</TabsTrigger>
               <TabsTrigger value="trade">Trade Settings</TabsTrigger>
               <TabsTrigger value="range">Range Settings</TabsTrigger>
+              <TabsTrigger value="shipping">Shipping</TabsTrigger>
+              <TabsTrigger value="account">Account</TabsTrigger>
             </TabsList>
           </div>
 
           <TabsContent value="overview" className="m-0 h-[calc(100vh-200px)]">
             <OverviewTab 
-              marketData={marketData} 
+              marketData={marketData}
+              reference={reference}
+              routes={routes}
               profile={profile}
               autoCopyEnabled={autoCopyEnabled}
               autoCopyMode={autoCopyMode}
@@ -88,6 +98,14 @@ export function MainWindow({
               profile={profile}
               onProfileUpdate={onProfileUpdate}
             />
+          </TabsContent>
+
+          <TabsContent value="account" className="m-0 h-[calc(100vh-200px)]">
+            <AccountTab />
+          </TabsContent>
+
+          <TabsContent value="shipping" className="m-0 h-[calc(100vh-200px)]">
+            <ShippingTab routes={routes} onRoutesChange={saveRoutes} marketData={marketData} />
           </TabsContent>
 
           <TabsContent value="range" className="m-0 h-[calc(100vh-200px)]">

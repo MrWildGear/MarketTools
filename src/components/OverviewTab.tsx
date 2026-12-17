@@ -1,27 +1,33 @@
-import { useMemo, useEffect } from 'react';
+import { useMemo, useEffect, useState } from 'react';
+import { invoke } from '@tauri-apps/api/core';
 import { Card, CardContent, CardHeader, CardTitle } from './ui/card';
 import { Separator } from './ui/separator';
 import { RadioGroup, RadioGroupItem } from './ui/radio-group';
 import { Label } from './ui/label';
 import { Switch } from './ui/switch';
-import { MarketData, Profile } from '@/lib/types';
-import { calculateProfit, formatISK, formatPercent, roundTo4SigFigs, formatQuantity } from '@/lib/calculations';
+import { AutoCopyMode, CalculatedData, FiresaleFlags, MarketData, Profile, ReferencePrices, ShippingRoute } from '@/lib/types';
+import { FiresaleBanner } from './FiresaleBanner';
+import { ImportPanel } from './ImportPanel';
+import { formatISK, formatPercent, formatOrderPrice, formatQuantity } from '@/lib/calculations';
 import { cn } from '@/lib/utils';
 import { Copy, Check } from 'lucide-react';
-import { useState } from 'react';
 import { writeText } from '@tauri-apps/plugin-clipboard-manager';
 import { Button } from './ui/button';
 
 interface OverviewTabProps {
   marketData: MarketData | null;
+  reference: ReferencePrices | null;
+  routes: ShippingRoute[];
   profile: Profile;
   autoCopyEnabled: boolean;
-  autoCopyMode: 'sell' | 'buy' | 'sell95' | 'buy95';
-  onAutoCopyChange: (enabled: boolean, mode?: 'sell' | 'buy' | 'sell95' | 'buy95') => void;
+  autoCopyMode: AutoCopyMode;
+  onAutoCopyChange: (enabled: boolean, mode?: AutoCopyMode) => void;
 }
 
 export function OverviewTab({ 
   marketData, 
+  reference,
+  routes,
   profile,
   autoCopyEnabled,
   autoCopyMode,
@@ -30,12 +36,63 @@ export function OverviewTab({
   const [copied, setCopied] = useState(false);
   const [copiedMode, setCopiedMode] = useState<string | null>(null);
 
-  const calculated = useMemo(() => {
-    if (!marketData) {
-      return null;
+  const [calculated, setCalculated] = useState<CalculatedData | null>(null);
+  const [landedCost, setLandedCost] = useState(-1);
+  // Flags are keyed to the export they were computed for, so a new export
+  // never briefly uses the previous item's flags.
+  const [firesale, setFiresale] = useState<{ key: string; flags: FiresaleFlags } | null>(null);
+
+  const exportKey = marketData ? `${marketData.typeId}:${marketData.sellPrice}:${marketData.secondSellPrice}` : '';
+  const flags = firesale && firesale.key === exportKey ? firesale.flags : null;
+  const jitaBuy = reference?.jita?.bestBuy ?? -1;
+
+  useEffect(() => {
+    if (!marketData) return;
+    let cancelled = false;
+    const key = exportKey;
+    invoke<FiresaleFlags>('detect_firesale', {
+      input: {
+        bestSell: marketData.sellPrice,
+        secondSell: marketData.secondSellPrice,
+        jitaBuy,
+        landedCost,
+        gapThreshold: profile.firesaleGap,
+      },
+    })
+      .then((f) => !cancelled && setFiresale({ key, flags: f }))
+      .catch(console.error);
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [exportKey, jitaBuy, landedCost, profile.firesaleGap]);
+
+  // Sell suggestion: skip a flagged dump and undercut the next real order instead.
+  const effectiveSell = !marketData
+    ? -1
+    : flags?.skipLowest
+      ? flags.suggestedSellSkipping
+      : marketData.suggestedSell;
+
+  useEffect(() => {
+    if (!marketData || effectiveSell < 0 || marketData.suggestedBuy < 0) {
+      setCalculated(null);
+      return;
     }
-    return calculateProfit(marketData.sellPrice, marketData.buyPrice, profile);
-  }, [marketData, profile]);
+    let cancelled = false;
+    invoke<CalculatedData>('calculate_trade', {
+      sellPrice: effectiveSell,
+      buyPrice: marketData.suggestedBuy,
+      profile,
+    })
+      .then((result) => {
+        if (!cancelled) setCalculated(result);
+      })
+      .catch(console.error);
+    return () => {
+      cancelled = true;
+    };
+  }, [marketData, effectiveSell, profile]);
 
   const handleCopy = async (text: string) => {
     await writeText(text);
@@ -43,28 +100,13 @@ export function OverviewTab({
     setTimeout(() => setCopied(false), 2000);
   };
 
-  const getPriceForMode = (mode: 'sell' | 'buy' | 'sell95' | 'buy95'): string | null => {
+  const getPriceForMode = (mode: AutoCopyMode): string | null => {
     if (!marketData) return null;
-    
-    switch (mode) {
-      case 'sell':
-        return marketData.sellPrice >= 0 ? roundTo4SigFigs(marketData.sellPrice - 0.01, false) : null;
-      case 'buy':
-        return marketData.buyPrice >= 0 ? roundTo4SigFigs(marketData.buyPrice + 0.01, true) : null;
-      case 'sell95':
-        return marketData.sellPrice95Ci >= 0 
-          ? roundTo4SigFigs(marketData.sellPrice95Ci, false)
-          : (marketData.sellPrice >= 0 ? roundTo4SigFigs(marketData.sellPrice - 0.01, false) : null);
-      case 'buy95':
-        return marketData.buyPrice95Ci >= 0
-          ? roundTo4SigFigs(marketData.buyPrice95Ci, true)
-          : (marketData.buyPrice >= 0 ? roundTo4SigFigs(marketData.buyPrice + 0.01, true) : null);
-      default:
-        return null;
-    }
+    const price = mode === 'sell' ? effectiveSell : marketData.suggestedBuy;
+    return price >= 0 ? formatOrderPrice(price) : null;
   };
 
-  const handleCopyMode = async (mode: 'sell' | 'buy' | 'sell95' | 'buy95') => {
+  const handleCopyMode = async (mode: AutoCopyMode) => {
     const price = getPriceForMode(mode);
     if (price) {
       await writeText(price);
@@ -89,34 +131,14 @@ export function OverviewTab({
     return 'border-red-500 text-red-600 dark:text-red-400';
   }, [calculated, profile]);
 
-  // Auto-copy logic
+  // Auto-copy the suggested price whenever a new export arrives
   useEffect(() => {
-    if (autoCopyEnabled && calculated && marketData) {
-      let priceToCopy: string;
-      switch (autoCopyMode) {
-        case 'sell':
-          priceToCopy = roundTo4SigFigs(marketData.sellPrice - 0.01, false);
-          break;
-        case 'buy':
-          priceToCopy = roundTo4SigFigs(marketData.buyPrice + 0.01, true);
-          break;
-        case 'sell95':
-          priceToCopy = marketData.sellPrice95Ci >= 0 
-            ? roundTo4SigFigs(marketData.sellPrice95Ci, false)
-            : roundTo4SigFigs(marketData.sellPrice - 0.01, false);
-          break;
-        case 'buy95':
-          priceToCopy = marketData.buyPrice95Ci >= 0
-            ? roundTo4SigFigs(marketData.buyPrice95Ci, true)
-            : roundTo4SigFigs(marketData.buyPrice + 0.01, true);
-          break;
-        default:
-          priceToCopy = roundTo4SigFigs(marketData.sellPrice - 0.01, false);
-      }
-      handleCopy(priceToCopy);
+    if (autoCopyEnabled && marketData) {
+      const price = getPriceForMode(autoCopyMode);
+      if (price) handleCopy(price);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [calculated, autoCopyEnabled, autoCopyMode, marketData]);
+  }, [autoCopyEnabled, autoCopyMode, marketData, effectiveSell]);
 
   return (
     <div className="flex flex-col gap-4 p-6">
@@ -137,15 +159,22 @@ export function OverviewTab({
             <div
               className="cursor-pointer text-lg font-bold hover:opacity-80"
               onClick={() => {
-                if (marketData) {
-                  handleCopy(roundTo4SigFigs(marketData.sellPrice - 0.01, false));
-                }
+                const price = getPriceForMode('sell');
+                if (price) handleCopy(price);
               }}
             >
               {marketData && marketData.sellPrice >= 0
                 ? formatISK(marketData.sellPrice)
                 : 'No orders in range'}
             </div>
+            {effectiveSell >= 0 && (
+              <div className="text-sm">
+                List at <span className="font-mono">{formatOrderPrice(effectiveSell)}</span>
+                {flags?.skipLowest && (
+                  <span className="text-muted-foreground"> (skipping dump)</span>
+                )}
+              </div>
+            )}
             {marketData && marketData.sellPrice >= 0 && (
               <div className="text-sm text-muted-foreground mt-2 space-y-1">
                 <div className="flex gap-2">
@@ -176,15 +205,19 @@ export function OverviewTab({
             <div
               className="cursor-pointer text-lg font-bold hover:opacity-80"
               onClick={() => {
-                if (marketData) {
-                  handleCopy(roundTo4SigFigs(marketData.buyPrice + 0.01, true));
-                }
+                const price = getPriceForMode('buy');
+                if (price) handleCopy(price);
               }}
             >
               {marketData && marketData.buyPrice >= 0
                 ? formatISK(marketData.buyPrice)
                 : 'No orders in range'}
             </div>
+            {marketData && marketData.suggestedBuy >= 0 && (
+              <div className="text-sm">
+                List at <span className="font-mono">{formatOrderPrice(marketData.suggestedBuy)}</span>
+              </div>
+            )}
             {marketData && marketData.buyPrice >= 0 && (
               <div className="text-sm text-muted-foreground mt-2 space-y-1">
                 <div className="flex gap-2">
@@ -207,6 +240,58 @@ export function OverviewTab({
           </CardContent>
         </Card>
       </div>
+
+      {marketData && flags && (
+        <FiresaleBanner
+          flags={flags}
+          bestSell={marketData.sellPrice}
+          landedCost={landedCost}
+          dumpUndercut={marketData.suggestedSell}
+          onCopy={(p) => handleCopy(formatOrderPrice(p))}
+        />
+      )}
+
+      {/* Jita reference prices */}
+      {marketData && (
+        <Card>
+          <CardHeader>
+            <CardTitle>Jita 4-4</CardTitle>
+          </CardHeader>
+          <CardContent className="text-sm">
+            {reference?.jita ? (
+              <div className="grid grid-cols-2 gap-4">
+                <div>
+                  <div className="text-muted-foreground">Sell</div>
+                  <div className="font-bold">
+                    {reference.jita.bestSell >= 0 ? formatISK(reference.jita.bestSell) : 'No orders'}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-muted-foreground">Buy</div>
+                  <div className="font-bold">
+                    {reference.jita.bestBuy >= 0 ? formatISK(reference.jita.bestBuy) : 'No orders'}
+                  </div>
+                </div>
+              </div>
+            ) : reference ? (
+              <div className="text-muted-foreground">{reference.errors.join('; ') || 'Unavailable'}</div>
+            ) : (
+              <div className="text-muted-foreground">Loading Jita prices…</div>
+            )}
+          </CardContent>
+        </Card>
+      )}
+
+      {marketData && (
+        <ImportPanel
+          marketData={marketData}
+          reference={reference}
+          routes={routes}
+          profile={profile}
+          localSell={effectiveSell}
+          onLandedCost={setLandedCost}
+        />
+      )}
 
       {/* Financial Calculations */}
       {calculated && calculated.revenue > 0 && (
@@ -301,7 +386,7 @@ export function OverviewTab({
 
           <RadioGroup
             value={autoCopyMode}
-            onValueChange={(value) => onAutoCopyChange(autoCopyEnabled, value as 'sell' | 'buy' | 'sell95' | 'buy95')}
+            onValueChange={(value) => onAutoCopyChange(autoCopyEnabled, value as AutoCopyMode)}
             className="grid grid-cols-2 gap-3"
           >
             <div className="flex items-center justify-between">
@@ -315,7 +400,7 @@ export function OverviewTab({
                 variant="ghost"
                 size="sm"
                 onClick={() => handleCopyMode('sell')}
-                disabled={!marketData || marketData.sellPrice < 0}
+                disabled={effectiveSell < 0}
                 className="h-7 w-7 p-0"
               >
                 {copied && copiedMode === 'sell' ? (
@@ -336,52 +421,10 @@ export function OverviewTab({
                 variant="ghost"
                 size="sm"
                 onClick={() => handleCopyMode('buy')}
-                disabled={!marketData || marketData.buyPrice < 0}
+                disabled={!marketData || marketData.suggestedBuy < 0}
                 className="h-7 w-7 p-0"
               >
                 {copied && copiedMode === 'buy' ? (
-                  <Check className="h-4 w-4 text-green-600" />
-                ) : (
-                  <Copy className="h-4 w-4" />
-                )}
-              </Button>
-            </div>
-            <div className="flex items-center justify-between">
-              <div className="flex items-center space-x-2">
-                <RadioGroupItem value="sell95" id="sell95" />
-                <Label htmlFor="sell95" className="cursor-pointer">
-                  Sell price at 95%
-                </Label>
-              </div>
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => handleCopyMode('sell95')}
-                disabled={!marketData}
-                className="h-7 w-7 p-0"
-              >
-                {copied && copiedMode === 'sell95' ? (
-                  <Check className="h-4 w-4 text-green-600" />
-                ) : (
-                  <Copy className="h-4 w-4" />
-                )}
-              </Button>
-            </div>
-            <div className="flex items-center justify-between">
-              <div className="flex items-center space-x-2">
-                <RadioGroupItem value="buy95" id="buy95" />
-                <Label htmlFor="buy95" className="cursor-pointer">
-                  Buy price at 95%
-                </Label>
-              </div>
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => handleCopyMode('buy95')}
-                disabled={!marketData}
-                className="h-7 w-7 p-0"
-              >
-                {copied && copiedMode === 'buy95' ? (
                   <Check className="h-4 w-4 text-green-600" />
                 ) : (
                   <Copy className="h-4 w-4" />

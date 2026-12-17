@@ -1,3 +1,4 @@
+use crate::pricing;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -9,8 +10,14 @@ pub struct MarketData {
     pub buy_price: f64,
     pub sell_order_count: usize,
     pub buy_order_count: usize,
-    pub sell_price_95_ci: f64,
-    pub buy_price_95_ci: f64,
+    /// Price that undercuts the lowest sell by one tick (-1 if none).
+    pub suggested_sell: f64,
+    /// Price that outbids the highest buy by one tick (-1 if none).
+    pub suggested_buy: f64,
+    /// Station of the lowest in-range sell order (-1 if none).
+    pub sell_location_id: i64,
+    /// Second-lowest distinct in-range sell price (-1 if none).
+    pub second_sell_price: f64,
     pub sell_total_quantity: f64,
     pub buy_total_quantity: f64,
     pub sell_total_isk_value: f64,
@@ -19,6 +26,19 @@ pub struct MarketData {
 
 const HUB_IDS: [f64; 5] = [60003760.0, 60004588.0, 60008494.0, 60011866.0, 60005686.0];
 const HUB_IDS_SET: [f64; 5] = HUB_IDS;
+
+fn is_hub_order(order: &OrderRow) -> bool {
+    order.jumps == 0 && HUB_IDS_SET.contains(&order.location_id)
+}
+
+/// "Hub" range means the trade hub when you are docked in one; anywhere else
+/// it falls back to your current system.
+fn resolve_hub_range(orders: &[OrderRow], range: OrderRange) -> OrderRange {
+    match range {
+        OrderRange::Hub if !orders.iter().any(is_hub_order) => OrderRange::System,
+        other => other,
+    }
+}
 
 pub enum OrderRange {
     Hub = 0,
@@ -93,7 +113,7 @@ fn filter_orders_by_range(
             }
 
             match range {
-                OrderRange::Hub => order.jumps == 0 && HUB_IDS_SET.iter().any(|&id| id == order.location_id),
+                OrderRange::Hub => is_hub_order(order),
                 OrderRange::System => order.jumps == 0,
                 OrderRange::OneJump => order.jumps < 2,
                 OrderRange::TwoJump => order.jumps < 3,
@@ -101,56 +121,6 @@ fn filter_orders_by_range(
             }
         })
         .collect()
-}
-
-fn calculate_mean(prices: &[f64]) -> f64 {
-    if prices.is_empty() {
-        return 0.0;
-    }
-    prices.iter().sum::<f64>() / prices.len() as f64
-}
-
-fn calculate_std_dev(prices: &[f64], mean: f64) -> f64 {
-    if prices.len() < 2 {
-        return 0.0;
-    }
-    let variance = prices
-        .iter()
-        .map(|&price| (price - mean).powi(2))
-        .sum::<f64>() / (prices.len() - 1) as f64;
-    variance.sqrt()
-}
-
-fn calculate_95_ci_lower(prices: &[f64]) -> f64 {
-    if prices.is_empty() {
-        return -1.0;
-    }
-    if prices.len() == 1 {
-        return prices[0];
-    }
-    let mean = calculate_mean(prices);
-    let std_dev = calculate_std_dev(prices, mean);
-    let n = prices.len() as f64;
-    let standard_error = std_dev / n.sqrt();
-    // Z-score for 95% confidence is 1.96
-    let z_score = 1.96;
-    mean - (z_score * standard_error)
-}
-
-fn calculate_95_ci_upper(prices: &[f64]) -> f64 {
-    if prices.is_empty() {
-        return -1.0;
-    }
-    if prices.len() == 1 {
-        return prices[0];
-    }
-    let mean = calculate_mean(prices);
-    let std_dev = calculate_std_dev(prices, mean);
-    let n = prices.len() as f64;
-    let standard_error = std_dev / n.sqrt();
-    // Z-score for 95% confidence is 1.96
-    let z_score = 1.96;
-    mean + (z_score * standard_error)
 }
 
 pub fn parse_market_log(csv_content: &str, buy_range: u8, sell_range: u8) -> Option<MarketData> {
@@ -191,40 +161,37 @@ pub fn parse_market_log(csv_content: &str, buy_range: u8, sell_range: u8) -> Opt
         item_name = format!("Type ID {}", type_id);
     }
 
-    let buy_range_enum: OrderRange = buy_range.into();
-    let sell_range_enum: OrderRange = sell_range.into();
+    let buy_range_enum = resolve_hub_range(&orders, buy_range.into());
+    let sell_range_enum = resolve_hub_range(&orders, sell_range.into());
 
     let sell_orders = filter_orders_by_range(&orders, sell_range_enum, false);
     let buy_orders = filter_orders_by_range(&orders, buy_range_enum, true);
 
-    let sell_price = sell_orders
+    let best_sell_order = sell_orders.iter().min_by(|a, b| a.price.total_cmp(&b.price));
+    let sell_price = best_sell_order.map(|o| o.price).unwrap_or(-1.0);
+    let sell_location_id = best_sell_order.map(|o| o.location_id as i64).unwrap_or(-1);
+    let second_sell_price = sell_orders
         .iter()
         .map(|o| o.price)
-        .min_by(|a, b| a.partial_cmp(b).unwrap())
+        .filter(|&p| p > sell_price)
+        .min_by(|a, b| a.total_cmp(b))
         .unwrap_or(-1.0);
 
     let buy_price = buy_orders
         .iter()
         .map(|o| o.price)
-        .max_by(|a, b| a.partial_cmp(b).unwrap())
+        .max_by(|a, b| a.total_cmp(b))
         .unwrap_or(-1.0);
 
-    // Calculate 95% confidence interval prices
-    let sell_prices: Vec<f64> = sell_orders.iter().map(|o| o.price).collect();
-    let buy_prices: Vec<f64> = buy_orders.iter().map(|o| o.price).collect();
-    
-    // For sell orders, use lower bound of CI (to avoid undercuts)
-    let sell_price_95_ci = if sell_prices.is_empty() {
-        -1.0
+    let suggested_sell = if sell_price > 0.0 {
+        pricing::undercut(sell_price).unwrap_or(-1.0)
     } else {
-        calculate_95_ci_lower(&sell_prices)
+        -1.0
     };
-    
-    // For buy orders, use upper bound of CI (to avoid price hikes)
-    let buy_price_95_ci = if buy_prices.is_empty() {
-        -1.0
+    let suggested_buy = if buy_price >= 0.0 {
+        pricing::overbid(buy_price).unwrap_or(-1.0)
     } else {
-        calculate_95_ci_upper(&buy_prices)
+        -1.0
     };
 
     // Calculate total quantity and ISK value for sell orders
@@ -242,8 +209,10 @@ pub fn parse_market_log(csv_content: &str, buy_range: u8, sell_range: u8) -> Opt
         buy_price,
         sell_order_count: sell_orders.len(),
         buy_order_count: buy_orders.len(),
-        sell_price_95_ci,
-        buy_price_95_ci,
+        suggested_sell,
+        suggested_buy,
+        sell_location_id,
+        second_sell_price,
         sell_total_quantity,
         buy_total_quantity,
         sell_total_isk_value,
@@ -266,5 +235,40 @@ pub fn extract_item_name_from_filename(filename: &str) -> String {
         "Unknown".to_string()
     } else {
         name
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HEADER: &str = "price,volRemaining,typeID,range,orderID,volEntered,minVolume,bid,issueDate,duration,stationID,regionID,solarSystemID,jumps,\n";
+
+    fn row(price: f64, bid: bool, station: i64, jumps: i32) -> String {
+        format!("{price},1.0,29984,32767,1,1,1,{},2026-12-17 23:22:24.000,90,{station},10000009,30000772,{jumps},\n",
+            if bid { "True" } else { "False" })
+    }
+
+    #[test]
+    fn hub_range_uses_hub_when_present() {
+        let csv = format!("{HEADER}{}{}{}",
+            row(100.0, false, 60003760, 0),   // Jita 4-4
+            row(90.0, false, 60003761, 0),    // other station in system
+            row(80.0, true, 60003760, 0));
+        let d = parse_market_log(&csv, 0, 0).unwrap();
+        assert_eq!(d.sell_price, 100.0);
+        assert_eq!(d.sell_order_count, 1);
+    }
+
+    #[test]
+    fn hub_range_falls_back_to_system() {
+        let csv = format!("{HEADER}{}{}{}",
+            row(279300000.0, false, 1049588174021, 0),
+            row(279400000.0, false, 1049588174021, 0),
+            row(200000000.0, false, 1049588174021, 3)); // 3 jumps away
+        let d = parse_market_log(&csv, 0, 0).unwrap();
+        assert_eq!(d.sell_price, 279300000.0);
+        assert_eq!(d.sell_order_count, 2);
+        assert_eq!(d.second_sell_price, 279400000.0);
     }
 }

@@ -1,8 +1,13 @@
 mod commands;
+mod esi;
 mod file_watcher;
+mod firesale;
 mod market_parser;
+mod market_source;
+mod pricing;
 mod profile;
 mod settings;
+mod shipping;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -37,6 +42,15 @@ pub fn run() {
                     *current_profile_arc.blocking_write() = profile;
                 }
             }
+
+            // ESI client and static-data cache
+            std::fs::create_dir_all(&profiles_dir).ok();
+            let services = Arc::new(market_source::MarketServices {
+                esi: esi::EsiClient::new().expect("Failed to build HTTP client"),
+                universe: esi::universe::Universe::load(&profiles_dir),
+                auth: esi::auth::Auth::load(&profiles_dir, reqwest::Client::new()),
+            });
+            app.manage(services);
 
             // Initialize file watcher
             let app_handle = app.handle().clone();
@@ -85,6 +99,15 @@ pub fn run() {
             commands::select_log_path,
             commands::load_settings,
             commands::save_settings,
+            commands::calculate_trade,
+            commands::load_shipping_routes,
+            commands::save_shipping_routes,
+            commands::calculate_import,
+            commands::location_name,
+            commands::detect_firesale,
+            commands::list_characters,
+            commands::esi_login,
+            commands::esi_logout,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
