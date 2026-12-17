@@ -6,6 +6,8 @@ import { TradeSettingsTab } from './TradeSettingsTab';
 import { RangeSettingsTab } from './RangeSettingsTab';
 import { ShippingTab } from './ShippingTab';
 import { AccountTab } from './AccountTab';
+import { AlertsTab } from './AlertsTab';
+import { useAlerts } from '@/lib/useAlerts';
 import { useShippingRoutes } from '@/lib/useShippingRoutes';
 import { ProfileSelector } from './ProfileSelector';
 import { StatusBar } from './StatusBar';
@@ -42,6 +44,7 @@ export function MainWindow({
 }: MainWindowProps) {
   const [currentTab, setCurrentTab] = useState('overview');
   const { routes, saveRoutes } = useShippingRoutes();
+  const alerts = useAlerts();
 
   return (
     <div className="flex h-screen flex-col">
@@ -70,6 +73,7 @@ export function MainWindow({
               <TabsTrigger value="trade">Trade Settings</TabsTrigger>
               <TabsTrigger value="range">Range Settings</TabsTrigger>
               <TabsTrigger value="shipping">Shipping</TabsTrigger>
+              <TabsTrigger value="alerts">Alerts</TabsTrigger>
               <TabsTrigger value="account">Account</TabsTrigger>
             </TabsList>
           </div>
@@ -98,6 +102,10 @@ export function MainWindow({
               profile={profile}
               onProfileUpdate={onProfileUpdate}
             />
+          </TabsContent>
+
+          <TabsContent value="alerts" className="m-0 h-[calc(100vh-200px)]">
+            <AlertsTab alerts={alerts} />
           </TabsContent>
 
           <TabsContent value="account" className="m-0 h-[calc(100vh-200px)]">

@@ -115,3 +115,30 @@ export interface FiresaleFlags {
   /** Undercut of the next real order when skipLowest, else -1. */
   suggestedSellSkipping: number;
 }
+
+export type AlertKind =
+  | 'orderTraded'
+  | 'orderExpired'
+  | 'contractNew'
+  | 'contractAccepted'
+  | 'contractFinished'
+  | 'contractFailed'
+  | 'test';
+
+export interface Alert {
+  kind: AlertKind;
+  title: string;
+  body: string;
+  characterName: string;
+  /** Unix seconds. */
+  time: number;
+}
+
+export interface AlertSettings {
+  toast: boolean;
+  sound: boolean;
+  discord: boolean;
+  discordWebhook: string;
+  sales: boolean;
+  contracts: boolean;
+}

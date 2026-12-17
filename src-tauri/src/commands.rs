@@ -336,3 +336,38 @@ pub async fn esi_logout(
         .await
         .map_err(|e| e.to_string())
 }
+
+#[tauri::command]
+pub async fn load_alert_settings(app: AppHandle) -> Result<crate::alerts::AlertSettings, String> {
+    Ok(crate::alerts::AlertSettings::load(&get_app_data_dir(&app)?))
+}
+
+#[tauri::command]
+pub async fn save_alert_settings(
+    app: AppHandle,
+    settings: crate::alerts::AlertSettings,
+) -> Result<(), String> {
+    settings
+        .save(&get_app_data_dir(&app)?)
+        .map_err(|e| format!("Failed to save alert settings: {}", e))
+}
+
+#[tauri::command]
+pub async fn load_alert_log(app: AppHandle) -> Result<Vec<crate::alerts::Alert>, String> {
+    Ok(crate::alerts::load_log(&get_app_data_dir(&app)?))
+}
+
+/// Send a test alert through every enabled channel.
+#[tauri::command]
+pub async fn test_alert(app: AppHandle) -> Result<(), String> {
+    use crate::alerts::{Alert, AlertKind};
+    let dir = get_app_data_dir(&app)?;
+    let alert = Alert::new(
+        AlertKind::Test,
+        "Market Toolbox",
+        "Test alert".into(),
+        "If you can read this, alerts are working.".into(),
+    );
+    crate::alerts::dispatch(&app, &dir, &reqwest::Client::new(), alert).await;
+    Ok(())
+}

@@ -1,10 +1,14 @@
+mod alerts;
 mod commands;
+mod contracts;
 mod esi;
 mod file_watcher;
 mod firesale;
 mod market_parser;
 mod market_source;
+mod poller;
 mod pricing;
+mod sales;
 mod profile;
 mod settings;
 mod shipping;
@@ -23,6 +27,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_notification::init())
         .setup(|app| {
             // Get default log directory
             let log_dir = get_default_log_dir();
@@ -50,6 +55,9 @@ pub fn run() {
                 universe: esi::universe::Universe::load(&profiles_dir),
                 auth: esi::auth::Auth::load(&profiles_dir, reqwest::Client::new()),
             });
+            // Order and contract alerts
+            let poller = poller::Poller::new(app.handle().clone(), services.clone(), profiles_dir.clone());
+            tauri::async_runtime::spawn(poller.run());
             app.manage(services);
 
             // Initialize file watcher
@@ -108,6 +116,10 @@ pub fn run() {
             commands::list_characters,
             commands::esi_login,
             commands::esi_logout,
+            commands::load_alert_settings,
+            commands::save_alert_settings,
+            commands::load_alert_log,
+            commands::test_alert,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

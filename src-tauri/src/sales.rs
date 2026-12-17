@@ -1,0 +1,221 @@
+//! Detect trades on your market orders by diffing `/characters/{id}/orders/`
+//! snapshots. ESI caches that route for ~20 minutes, so alerts can lag by that.
+//!
+//! An order that disappears is looked up in order history (cached ~1 hour) to
+//! tell "sold out" from "cancelled" or "expired"; until it shows up there it is
+//! held as pending.
+
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+
+/// Give up waiting for order history after this long and report "closed".
+const PENDING_TIMEOUT_SECS: u64 = 75 * 60;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Order {
+    pub order_id: i64,
+    pub type_id: i64,
+    pub location_id: i64,
+    pub price: f64,
+    pub volume_remain: i64,
+    pub volume_total: i64,
+    /// ESI leaves this out for sell orders.
+    #[serde(default)]
+    pub is_buy_order: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct HistoryOrder {
+    pub order_id: i64,
+    pub volume_remain: i64,
+    /// "cancelled" or "expired" (filled orders end as expired with 0 left).
+    pub state: String,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct OrderSnapshot {
+    pub initialized: bool,
+    pub orders: HashMap<i64, Order>,
+    /// Orders that vanished, with the time we first noticed.
+    pub pending: HashMap<i64, (Order, u64)>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum OrderEvent {
+    /// `quantity` units traded; `remaining` left on the order.
+    Traded { order: Order, quantity: i64, remaining: i64 },
+    /// Order expired with stock left.
+    Expired { order: Order },
+    /// Order is gone and history never told us why.
+    ClosedUnknown { order: Order },
+}
+
+impl PartialEq for Order {
+    fn eq(&self, other: &Self) -> bool {
+        self.order_id == other.order_id && self.volume_remain == other.volume_remain
+    }
+}
+
+impl OrderSnapshot {
+    pub fn has_pending(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
+    /// Update the snapshot with the current orders and return what happened.
+    pub fn diff(
+        &mut self,
+        current: Vec<Order>,
+        history: &HashMap<i64, HistoryOrder>,
+        now: u64,
+    ) -> Vec<OrderEvent> {
+        let current: HashMap<i64, Order> =
+            current.into_iter().map(|o| (o.order_id, o)).collect();
+        let mut events = Vec::new();
+
+        if !self.initialized {
+            self.orders = current;
+            self.initialized = true;
+            return events;
+        }
+
+        for (id, order) in &current {
+            if let Some(prev) = self.orders.get(id) {
+                let sold = prev.volume_remain - order.volume_remain;
+                if sold > 0 {
+                    events.push(OrderEvent::Traded {
+                        order: order.clone(),
+                        quantity: sold,
+                        remaining: order.volume_remain,
+                    });
+                }
+            }
+        }
+
+        for (id, prev) in self.orders.drain() {
+            if !current.contains_key(&id) {
+                self.pending.entry(id).or_insert((prev, now));
+            }
+        }
+        self.orders = current;
+
+        let mut resolved = Vec::new();
+        for (id, (order, since)) in &self.pending {
+            if let Some(h) = history.get(id) {
+                let sold = order.volume_remain - h.volume_remain;
+                if sold > 0 {
+                    events.push(OrderEvent::Traded {
+                        order: order.clone(),
+                        quantity: sold,
+                        remaining: 0,
+                    });
+                }
+                if h.state == "expired" && h.volume_remain > 0 {
+                    events.push(OrderEvent::Expired {
+                        order: order.clone(),
+                    });
+                }
+                resolved.push(*id);
+            } else if now.saturating_sub(*since) > PENDING_TIMEOUT_SECS {
+                events.push(OrderEvent::ClosedUnknown {
+                    order: order.clone(),
+                });
+                resolved.push(*id);
+            }
+        }
+        for id in resolved {
+            self.pending.remove(&id);
+        }
+        events
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn order(id: i64, remain: i64) -> Order {
+        Order {
+            order_id: id,
+            type_id: 29984,
+            location_id: 1,
+            price: 100.0,
+            volume_remain: remain,
+            volume_total: 10,
+            is_buy_order: false,
+        }
+    }
+
+    fn hist(id: i64, remain: i64, state: &str) -> HashMap<i64, HistoryOrder> {
+        HashMap::from([(
+            id,
+            HistoryOrder {
+                order_id: id,
+                volume_remain: remain,
+                state: state.into(),
+            },
+        )])
+    }
+
+    fn started(orders: Vec<Order>) -> OrderSnapshot {
+        let mut s = OrderSnapshot::default();
+        assert!(s.diff(orders, &HashMap::new(), 0).is_empty());
+        s
+    }
+
+    #[test]
+    fn first_poll_is_silent() {
+        let s = started(vec![order(1, 10)]);
+        assert!(s.initialized);
+    }
+
+    #[test]
+    fn partial_sale() {
+        let mut s = started(vec![order(1, 10)]);
+        let e = s.diff(vec![order(1, 7)], &HashMap::new(), 60);
+        assert_eq!(
+            e,
+            vec![OrderEvent::Traded { order: order(1, 7), quantity: 3, remaining: 7 }]
+        );
+        assert!(s.diff(vec![order(1, 7)], &HashMap::new(), 120).is_empty());
+    }
+
+    #[test]
+    fn sold_out_confirmed_by_history() {
+        let mut s = started(vec![order(1, 4)]);
+        assert!(s.diff(vec![], &HashMap::new(), 60).is_empty());
+        assert!(s.has_pending());
+        let e = s.diff(vec![], &hist(1, 0, "expired"), 120);
+        assert_eq!(
+            e,
+            vec![OrderEvent::Traded { order: order(1, 4), quantity: 4, remaining: 0 }]
+        );
+        assert!(!s.has_pending());
+    }
+
+    #[test]
+    fn cancelled_is_silent_unless_something_sold() {
+        let mut s = started(vec![order(1, 4)]);
+        s.diff(vec![], &HashMap::new(), 60);
+        assert!(s.diff(vec![], &hist(1, 4, "cancelled"), 120).is_empty());
+        assert!(!s.has_pending());
+    }
+
+    #[test]
+    fn expired_with_stock() {
+        let mut s = started(vec![order(1, 4)]);
+        s.diff(vec![], &HashMap::new(), 60);
+        let e = s.diff(vec![], &hist(1, 3, "expired"), 120);
+        assert_eq!(e.len(), 2);
+        assert!(matches!(e[0], OrderEvent::Traded { quantity: 1, .. }));
+        assert!(matches!(e[1], OrderEvent::Expired { .. }));
+    }
+
+    #[test]
+    fn unknown_close_after_timeout() {
+        let mut s = started(vec![order(1, 4)]);
+        s.diff(vec![], &HashMap::new(), 60);
+        assert!(s.diff(vec![], &HashMap::new(), 60 + 60 * 60).is_empty());
+        let e = s.diff(vec![], &HashMap::new(), 60 + PENDING_TIMEOUT_SECS + 1);
+        assert!(matches!(e[0], OrderEvent::ClosedUnknown { .. }));
+    }
+}
