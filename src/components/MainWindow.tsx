@@ -16,7 +16,7 @@ import { ProfileSelector } from './ProfileSelector';
 import { StatusBar } from './StatusBar';
 import { Profile, AutoCopyMode } from '@/lib/types';
 import { Button } from './ui/button';
-import { PictureInPicture2, Save } from 'lucide-react';
+import { PictureInPicture2, Save, Settings } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
 
 interface MainWindowProps {
@@ -43,15 +43,16 @@ export function MainWindow({
   onAutoCopyChange,
 }: MainWindowProps) {
   const [currentTab, setCurrentTab] = useState('overview');
+  const [settingsTab, setSettingsTab] = useState('character');
   const { routes, saveRoutes } = useShippingRoutes();
   const alerts = useAlerts();
   // Lives here, not in the Overview tab, so auto-copy and the popup work on every tab.
   const exportState = useExportAnalysis({ profile, routes, autoCopyEnabled, autoCopyMode });
 
   return (
-    <div className="flex h-screen flex-col">
-      {/* Header with Profile Selector */}
-      <div className="flex items-center gap-2 border-b p-4">
+    <Tabs value={currentTab} onValueChange={setCurrentTab} className="flex h-screen flex-col gap-0">
+      {/* Header: profile, save, then the main tabs */}
+      <div className="flex flex-wrap items-center gap-2 border-b p-4">
         <ProfileSelector
           profiles={profiles}
           currentProfile={profile.profileName}
@@ -63,6 +64,15 @@ export function MainWindow({
           <Save className="mr-2 h-4 w-4" />
           Save
         </Button>
+        <TabsList className="ml-2">
+          <TabsTrigger value="overview">Overview</TabsTrigger>
+          <TabsTrigger value="watch">My Orders</TabsTrigger>
+          <TabsTrigger value="shiplist">Ship List</TabsTrigger>
+          <TabsTrigger value="alerts">Alerts</TabsTrigger>
+          <TabsTrigger value="settings" title="Settings" aria-label="Settings">
+            <Settings className="h-4 w-4" />
+          </TabsTrigger>
+        </TabsList>
         <Button
           onClick={() => invoke('toggle_price_popup').catch(console.error)}
           size="sm"
@@ -77,81 +87,66 @@ export function MainWindow({
 
       {/* Main Content */}
       <div className="flex-1 overflow-auto">
-        <Tabs value={currentTab} onValueChange={setCurrentTab} className="h-full">
-          <div className="border-b px-4">
-            <TabsList>
-              <TabsTrigger value="overview">Overview</TabsTrigger>
-              <TabsTrigger value="watch">My Orders</TabsTrigger>
-              <TabsTrigger value="shiplist">Ship List</TabsTrigger>
-              <TabsTrigger value="character">Character Settings</TabsTrigger>
-              <TabsTrigger value="trade">Trade Settings</TabsTrigger>
-              <TabsTrigger value="range">Range Settings</TabsTrigger>
-              <TabsTrigger value="shipping">Shipping</TabsTrigger>
-              <TabsTrigger value="alerts">Alerts</TabsTrigger>
-              <TabsTrigger value="account">Account</TabsTrigger>
-            </TabsList>
-          </div>
+        <TabsContent value="overview" className="m-0">
+          <OverviewTab
+            state={exportState}
+            routes={routes}
+            profile={profile}
+            autoCopyEnabled={autoCopyEnabled}
+            autoCopyMode={autoCopyMode}
+            onAutoCopyChange={onAutoCopyChange}
+          />
+        </TabsContent>
 
-          <TabsContent value="overview" className="m-0 h-[calc(100vh-200px)]">
-            <OverviewTab
-              state={exportState}
-              routes={routes}
-              profile={profile}
-              autoCopyEnabled={autoCopyEnabled}
-              autoCopyMode={autoCopyMode}
-              onAutoCopyChange={onAutoCopyChange}
-            />
-          </TabsContent>
+        <TabsContent value="watch" className="m-0">
+          <WatchTab />
+        </TabsContent>
 
-          <TabsContent value="character" className="m-0 h-[calc(100vh-200px)]">
-            <CharacterSettingsTab
-              profile={profile}
-              onProfileUpdate={onProfileUpdate}
-            />
-          </TabsContent>
+        <TabsContent value="shiplist" className="m-0">
+          <ShipListTab profile={profile} />
+        </TabsContent>
 
-          <TabsContent value="trade" className="m-0 h-[calc(100vh-200px)]">
-            <TradeSettingsTab
-              profile={profile}
-              onProfileUpdate={onProfileUpdate}
-            />
-          </TabsContent>
+        <TabsContent value="alerts" className="m-0">
+          <AlertsTab alerts={alerts} />
+        </TabsContent>
 
-          <TabsContent value="watch" className="m-0 h-[calc(100vh-200px)]">
-            <WatchTab />
-          </TabsContent>
-
-          <TabsContent value="shiplist" className="m-0 h-[calc(100vh-200px)]">
-            <ShipListTab profile={profile} />
-          </TabsContent>
-
-          <TabsContent value="alerts" className="m-0 h-[calc(100vh-200px)]">
-            <AlertsTab alerts={alerts} />
-          </TabsContent>
-
-          <TabsContent value="account" className="m-0 h-[calc(100vh-200px)]">
-            <AccountTab />
-          </TabsContent>
-
-          <TabsContent value="shipping" className="m-0 h-[calc(100vh-200px)]">
-            <ShippingTab
-              routes={routes}
-              onRoutesChange={saveRoutes}
-              currentLocationId={exportState.analysis?.market.sellLocationId ?? -1}
-            />
-          </TabsContent>
-
-          <TabsContent value="range" className="m-0 h-[calc(100vh-200px)]">
-            <RangeSettingsTab
-              profile={profile}
-              onProfileUpdate={onProfileUpdate}
-            />
-          </TabsContent>
-        </Tabs>
+        {/* Everything you set up once, grouped behind the gear. */}
+        <TabsContent value="settings" className="m-0">
+          <Tabs value={settingsTab} onValueChange={setSettingsTab} className="gap-0">
+            <div className="px-6 pt-4">
+              <TabsList>
+                <TabsTrigger value="character">Character</TabsTrigger>
+                <TabsTrigger value="trade">Trade</TabsTrigger>
+                <TabsTrigger value="range">Range</TabsTrigger>
+                <TabsTrigger value="shipping">Shipping</TabsTrigger>
+                <TabsTrigger value="account">Account</TabsTrigger>
+              </TabsList>
+            </div>
+            <TabsContent value="character" className="m-0">
+              <CharacterSettingsTab profile={profile} onProfileUpdate={onProfileUpdate} />
+            </TabsContent>
+            <TabsContent value="trade" className="m-0">
+              <TradeSettingsTab profile={profile} onProfileUpdate={onProfileUpdate} />
+            </TabsContent>
+            <TabsContent value="range" className="m-0">
+              <RangeSettingsTab profile={profile} onProfileUpdate={onProfileUpdate} />
+            </TabsContent>
+            <TabsContent value="shipping" className="m-0">
+              <ShippingTab
+                routes={routes}
+                onRoutesChange={saveRoutes}
+                currentLocationId={exportState.analysis?.market.sellLocationId ?? -1}
+              />
+            </TabsContent>
+            <TabsContent value="account" className="m-0">
+              <AccountTab />
+            </TabsContent>
+          </Tabs>
+        </TabsContent>
       </div>
 
       {/* Status Bar */}
       <StatusBar status={status} />
-    </div>
+    </Tabs>
   );
 }

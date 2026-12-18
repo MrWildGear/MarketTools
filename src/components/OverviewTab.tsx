@@ -234,7 +234,7 @@ export function OverviewTab({
           ) : !standings ? (
             'Loading standings…'
           ) : standings.isStructure ? (
-            `${standings.locationName} is a player structure: broker fee comes from Trade Settings.`
+            `${standings.locationName} is a player structure: broker fee comes from Settings → Trade.`
           ) : (
             <>
               Broker fee uses your standings at {standings.locationName}: {standings.corpName}{' '}

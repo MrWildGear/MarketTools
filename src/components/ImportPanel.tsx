@@ -64,7 +64,7 @@ export function ImportPanel({ state, routes }: ImportPanelProps) {
 
         {!route ? (
           <div className="text-muted-foreground">
-            No shipping route delivers here. Pick one, or add this location in the Shipping tab.
+            No shipping route delivers here. Pick one, or add this location in Settings → Shipping.
           </div>
         ) : !calc ? (
           <div className="text-muted-foreground">Waiting for Jita prices…</div>

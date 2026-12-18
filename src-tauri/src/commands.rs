@@ -386,7 +386,7 @@ pub async fn open_market_in_game(
     let c = character_name
         .and_then(|n| chars.iter().find(|c| c.name == n).cloned())
         .or_else(|| chars.first().cloned())
-        .ok_or("Log in to EVE on the Account tab first")?;
+        .ok_or("Log in to EVE in Settings → Account first")?;
     let token = services
         .auth
         .access_token(c.character_id)
@@ -431,7 +431,7 @@ pub async fn load_trade_skills(
     let c = character_name
         .and_then(|n| chars.iter().find(|c| c.name == n).cloned())
         .or_else(|| chars.first().cloned())
-        .ok_or("Log in to EVE on the Account tab first")?;
+        .ok_or("Log in to EVE in Settings → Account first")?;
     let c = character_id
         .and_then(|id| chars.iter().find(|x| x.character_id == id).cloned())
         .unwrap_or(c);
@@ -627,7 +627,7 @@ async fn ship_list_snapshot(
         })
         .collect();
     if characters.is_empty() {
-        warnings.push("Log in on the Account tab to read your assets.".into());
+        warnings.push("Log in in Settings → Account to read your assets.".into());
     }
     eprintln!(
         "Ship list: {} stacks of {} types, priced at {} markets, {} warnings",

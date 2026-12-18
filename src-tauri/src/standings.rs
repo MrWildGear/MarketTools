@@ -71,7 +71,7 @@ pub async fn for_location(
         .ok_or_else(|| anyhow!("that character is not logged in"))?;
     if !character.scopes.iter().any(|s| s == SCOPE) {
         return Err(anyhow!(
-            "{} needs to log in again on the Account tab to share standings",
+            "{} needs to log in again in Settings → Account to share standings",
             character.name
         ));
     }

@@ -103,7 +103,7 @@ pub async fn fetch_stock(
 
     for c in characters {
         if !c.scopes.iter().any(|s| s == SCOPE) {
-            warnings.push(format!("{}: log in again on the Account tab to read assets", c.name));
+            warnings.push(format!("{}: log in again in Settings → Account to read assets", c.name));
             continue;
         }
         let token = match services.auth.access_token(c.character_id).await {

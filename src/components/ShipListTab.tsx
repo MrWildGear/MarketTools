@@ -238,7 +238,7 @@ export function ShipListTab({ profile }: ShipListTabProps) {
                 </Select>
                 {toChoices.length === 0 && (
                   <p className="text-xs text-orange-600 dark:text-orange-400">
-                    No route reaches anywhere from here. Set both ends of a route in the Shipping tab.
+                    No route reaches anywhere from here. Set both ends of a route in Settings → Shipping.
                   </p>
                 )}
               </div>
@@ -290,7 +290,7 @@ export function ShipListTab({ profile }: ShipListTabProps) {
           {list && list.routes.length === 0 && !fetching && (
             <p className="text-sm text-muted-foreground">
               Nothing worth moving with the current filters. The margin that counts as worth moving
-              is in Trade Settings.
+              is in Settings → Trade.
             </p>
           )}
         </CardContent>

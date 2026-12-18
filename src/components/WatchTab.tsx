@@ -148,7 +148,7 @@ export function WatchTab() {
             <p className="text-sm text-muted-foreground">
               {list === null
                 ? 'Loading…'
-                : 'No open orders yet, or the first check has not finished. Log in on the Account tab; this updates every minute.'}
+                : 'No open orders yet, or the first check has not finished. Log in in Settings → Account; this updates every minute.'}
             </p>
           ) : (
             <div className="space-y-4">
@@ -203,7 +203,7 @@ export function WatchTab() {
             a sell order compares keeping it with taking it down and selling one tick under the best
             sell at Jita or another market you trade in, after broker fee, sales tax and shipping (the
             current order's broker fee is already paid). Hover over the advice to see every market.
-            The margin that counts as worth moving is in Trade Settings. Buy orders are compared with
+            The margin that counts as worth moving is in Settings → Trade. Buy orders are compared with
             buying in Jita and shipping the items here.
           </p>
         </CardContent>

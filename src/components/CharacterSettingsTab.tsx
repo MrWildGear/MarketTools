@@ -101,7 +101,7 @@ export function CharacterSettingsTab({
               </SelectContent>
             </Select>
             {characters.length === 0 && (
-              <p className="text-xs text-muted-foreground">Log in on the Account tab to link a character.</p>
+              <p className="text-xs text-muted-foreground">Log in in Settings → Account to link a character.</p>
             )}
           </div>
           <div className="flex items-center justify-between gap-4">
@@ -110,7 +110,7 @@ export function CharacterSettingsTab({
               <p className="text-xs text-muted-foreground">
                 The broker fee uses your standing with the station owner's corporation and faction,
                 looked up for each export. Player structures set their own fee, so for them use a
-                custom broker fee in Trade Settings.
+                custom broker fee in Settings → Trade.
               </p>
             </div>
             <Switch
@@ -122,7 +122,7 @@ export function CharacterSettingsTab({
           </div>
           {profile.autoStandings && needsRelogin && (
             <p className="text-sm text-orange-600">
-              {linked?.name} needs to log in again on the Account tab to share standings.
+              {linked?.name} needs to log in again in Settings → Account to share standings.
             </p>
           )}
         </CardContent>
