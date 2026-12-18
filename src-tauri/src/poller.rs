@@ -69,6 +69,10 @@ struct MarketPrice {
     average_price: Option<f64>,
 }
 
+/// Sold-out orders stay on My Orders this long (about two market refreshes),
+/// so you can open the market and relist.
+const SOLD_OUT_KEEP_SECS: u64 = 10 * 60;
+
 /// Use a location's last good market book for this long when ESI fails.
 const KEEP_BOOK_SECS: u64 = 30 * 60;
 
@@ -83,6 +87,28 @@ struct LastBook {
 /// Latest watch list, shared with the `get_watch_list` command.
 pub type WatchList = Arc<RwLock<Vec<WatchedOrder>>>;
 
+/// Unix seconds of the saved list shown since start-up; 0 once a live check
+/// has replaced it. Shared with the `watch_list_saved_at` command.
+pub type WatchListSavedAt = Arc<std::sync::atomic::AtomicU64>;
+
+const SAVED_LIST: &str = "watch_list.json";
+
+/// The last published watch list, kept so a restart shows it straight away.
+#[derive(Default, Serialize, Deserialize)]
+pub struct SavedWatchList {
+    pub saved_at: u64,
+    pub orders: Vec<WatchedOrder>,
+}
+
+pub fn load_saved_watch_list(dir: &Path) -> SavedWatchList {
+    let mut saved: SavedWatchList = load_state(&state_path(dir, SAVED_LIST));
+    // Sold-out orders past their 10 minutes are not worth showing again.
+    saved
+        .orders
+        .retain(|w| w.sold_out_at == 0 || now().saturating_sub(w.sold_out_at) < SOLD_OUT_KEEP_SECS);
+    saved
+}
+
 /// Order slot use per character, shared with the `get_order_slots` command.
 pub type SlotList = Arc<RwLock<Vec<crate::slots::OrderSlots>>>;
 
@@ -94,6 +120,9 @@ pub struct Poller {
     watch_list: WatchList,
     slot_list: SlotList,
     last_books: std::sync::Mutex<HashMap<i64, LastBook>>,
+    /// Orders that sold out recently, as last shown.
+    sold_out: std::sync::Mutex<Vec<WatchedOrder>>,
+    saved_at: WatchListSavedAt,
 }
 
 impl Poller {
@@ -103,6 +132,8 @@ impl Poller {
         dir: PathBuf,
         watch_list: WatchList,
         slot_list: SlotList,
+        saved: &SavedWatchList,
+        saved_at: WatchListSavedAt,
     ) -> Self {
         Self {
             app,
@@ -112,6 +143,11 @@ impl Poller {
             watch_list,
             slot_list,
             last_books: Default::default(),
+            // Recently sold-out orders carry over a restart too.
+            sold_out: std::sync::Mutex::new(
+                saved.orders.iter().filter(|w| w.sold_out_at > 0).cloned().collect(),
+            ),
+            saved_at,
         }
     }
 
@@ -217,6 +253,54 @@ impl Poller {
         alerts::dispatch(&self.app, &self.dir, &self.http, alert).await;
     }
 
+    /// Keep a sold-out order listed for a while, as it last looked.
+    async fn remember_sold_out(&self, character: &str, order: &Order, type_name: &str, place: &str) {
+        let last = self
+            .watch_list
+            .read()
+            .await
+            .iter()
+            .find(|w| w.order_id == order.order_id)
+            .cloned();
+        let mut w = last.unwrap_or_else(|| WatchedOrder {
+            order_id: order.order_id,
+            character_name: character.to_string(),
+            type_id: order.type_id,
+            type_name: type_name.to_string(),
+            location_id: order.location_id,
+            location_name: place.to_string(),
+            is_buy_order: order.is_buy_order,
+            price: order.price,
+            volume_remain: 0,
+            volume_total: order.volume_total,
+            best_competitor: -1.0,
+            standing: Standing::Unknown,
+            suggested: -1.0,
+            error: None,
+            previous_standing: None,
+            status_changed_at: 0,
+            jita_sell: -1.0,
+            jita_buy: -1.0,
+            vs_jita: None,
+            relocation: None,
+            volume: -1.0,
+            prices_from: 0,
+            sold_out_at: 0,
+            units_ahead: 0,
+        });
+        w.volume_remain = 0;
+        w.sold_out_at = now();
+        let mut list = self.sold_out.lock().unwrap();
+        list.retain(|x| x.order_id != w.order_id);
+        list.push(w);
+    }
+
+    /// Send an alert about one item, starred if it is on your tracked list.
+    async fn send_about(&self, type_id: i64, mut alert: Alert) {
+        crate::tracked::mark(&mut alert, &crate::tracked::load(&self.dir), type_id);
+        self.send(alert).await;
+    }
+
     /// The profile selected in the app (as last loaded or saved).
     async fn current_profile(&self) -> crate::profile::Profile {
         use tauri::Manager;
@@ -296,11 +380,14 @@ impl Poller {
                     let (title, body, filled) =
                         trade_message(&order, quantity, remaining, &name, &place, format_isk);
                     let kind = if filled {
+                        self.remember_sold_out(&c.name, &order, &name, &place).await;
                         AlertKind::OrderFilled
                     } else {
                         AlertKind::OrderTraded
                     };
-                    Alert::new(kind, &c.name, title, body)
+                    self.send_about(order.type_id, Alert::new(kind, &c.name, title, body))
+                        .await;
+                    continue;
                 }
                 OrderEvent::Expired { order } => {
                     let name = self.type_name(order.type_id).await;
@@ -467,6 +554,8 @@ impl Poller {
                     relocation: None,
                     volume: volumes.get(&o.type_id).copied().unwrap_or(-1.0),
                     prices_from: 0,
+                    sold_out_at: 0,
+                    units_ahead: 0,
                 };
                 let old = stale.get(&o.location_id);
                 if let Some((at, _)) = old {
@@ -482,6 +571,7 @@ impl Poller {
                     }
                     Some(Ok(book)) => {
                         let (price, best, standing, suggested) = watch::evaluate(o, book, &mine);
+                        w.units_ahead = watch::units_ahead(o, book, &mine, price);
                         w.price = price;
                         w.best_competitor = best;
                         w.standing = standing;
@@ -513,7 +603,7 @@ impl Poller {
                     );
                     w.vs_jita = (c.valid && o.location_id != JITA_4_4).then_some(c);
                 } else {
-                    let keep_price = if w.standing == Standing::Beaten && w.suggested > 0.0 {
+                    let keep_price = if w.standing.is_beaten() && w.suggested > 0.0 {
                         w.suggested
                     } else {
                         w.price
@@ -533,8 +623,8 @@ impl Poller {
             }
         }
         list.sort_by(|a, b| {
-            (a.standing != Standing::Beaten)
-                .cmp(&(b.standing != Standing::Beaten))
+            (!a.standing.is_beaten())
+                .cmp(&!b.standing.is_beaten())
                 .then(a.type_name.cmp(&b.type_name))
         });
 
@@ -547,7 +637,7 @@ impl Poller {
         eprintln!(
             "Watch list: {} orders, {} beaten, {} without market data, {} sells with move advice ({} worth moving)",
             list.len(),
-            list.iter().filter(|w| w.standing == Standing::Beaten).count(),
+            list.iter().filter(|w| w.standing.is_beaten()).count(),
             list.iter().filter(|w| w.error.is_some()).count(),
             list.iter().filter(|w| w.relocation.is_some()).count(),
             list.iter()
@@ -562,8 +652,22 @@ impl Poller {
                 w.error.as_deref().unwrap_or("")
             );
         }
+        // Recently sold out orders ride along (not part of status tracking).
+        {
+            let mut sold = self.sold_out.lock().unwrap();
+            sold.retain(|w| now().saturating_sub(w.sold_out_at) < SOLD_OUT_KEEP_SECS);
+            list.extend(sold.iter().cloned());
+        }
         *self.watch_list.write().await = list.clone();
+        self.saved_at.store(0, std::sync::atomic::Ordering::Relaxed);
         self.app.emit("watch-list", &list).ok();
+        save_state(
+            &state_path(&self.dir, SAVED_LIST),
+            &SavedWatchList {
+                saved_at: now(),
+                orders: list.clone(),
+            },
+        );
 
         for w in fresh {
             let (verb, what) = if w.is_buy_order {
@@ -571,14 +675,22 @@ impl Poller {
             } else {
                 ("Undercut", "sell")
             };
-            self.send(Alert::new(
+            let bigger = w.standing == Standing::QtyUndercut;
+            let title = if bigger {
+                format!("{verb} by a bigger stack: {}", w.type_name)
+            } else {
+                format!("{verb}: {}", w.type_name)
+            };
+            self.send_about(w.type_id, Alert::new(
                 AlertKind::Undercut,
                 &w.character_name,
-                format!("{verb}: {}", w.type_name),
+                title,
                 format!(
-                    "Your {what} at {} vs {}\nRetake top at {}\n{}",
+                    "Your {what} at {} vs {}\n{} ahead of you, you have {} left\nRetake top at {}\n{}",
                     format_isk(w.price),
                     format_isk(w.best_competitor),
+                    w.units_ahead,
+                    w.volume_remain,
                     crate::pricing::format_order_price(w.suggested),
                     w.location_name
                 ),

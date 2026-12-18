@@ -350,7 +350,7 @@ pub struct JitaCompareInput {
     pub route: Option<ShippingRoute>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct JitaCompare {
     pub order_id: i64,

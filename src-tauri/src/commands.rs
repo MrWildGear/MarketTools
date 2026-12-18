@@ -373,6 +373,13 @@ pub async fn test_alert(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+/// When the shown watch list was saved, if it is still last session's list
+/// (0 once a live check has replaced it).
+#[tauri::command]
+pub async fn watch_list_saved_at(saved_at: State<'_, crate::poller::WatchListSavedAt>) -> Result<u64, String> {
+    Ok(saved_at.load(std::sync::atomic::Ordering::Relaxed))
+}
+
 /// Open orders and order slots per character, from the last check.
 #[tauri::command]
 pub async fn get_order_slots(
@@ -413,7 +420,12 @@ pub async fn open_market_in_game(
             &token,
         )
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    // Show that client so the market window is right there.
+    if !crate::eve_window::bring_to_front(&c.name) {
+        eprintln!("Open in game: no EVE window titled \"EVE - {}\" to bring forward", c.name);
+    }
+    Ok(())
 }
 
 #[derive(Debug, Serialize)]
@@ -784,4 +796,53 @@ pub async fn known_locations(
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(out)
+}
+
+#[tauri::command]
+pub async fn load_tracked_items(app: AppHandle) -> Result<Vec<crate::tracked::TrackedItem>, String> {
+    Ok(crate::tracked::load(&get_app_data_dir(&app)?))
+}
+
+/// Save the tracked list and tell every open view.
+#[tauri::command]
+pub async fn save_tracked_items(
+    items: Vec<crate::tracked::TrackedItem>,
+    app: AppHandle,
+) -> Result<(), String> {
+    crate::tracked::save(&get_app_data_dir(&app)?, &items).map_err(|e| e.to_string())?;
+    app.emit("tracked-items", &items).ok();
+    Ok(())
+}
+
+/// Find an item or ship by its exact name (any capitalisation).
+#[tauri::command]
+pub async fn find_type_by_name(
+    name: String,
+    services: State<'_, Arc<MarketServices>>,
+) -> Result<crate::tracked::TrackedItem, String> {
+    #[derive(Deserialize)]
+    struct Hit {
+        id: i64,
+        name: String,
+    }
+    #[derive(Deserialize)]
+    struct Ids {
+        #[serde(default)]
+        inventory_types: Vec<Hit>,
+    }
+    let name = name.trim().to_string();
+    if name.is_empty() {
+        return Err("Type an item or ship name".into());
+    }
+    let ids: Ids = services
+        .esi
+        .post_json("/universe/ids/", &[&name])
+        .await
+        .map_err(|e| e.to_string())?;
+    let hit = ids
+        .inventory_types
+        .into_iter()
+        .next()
+        .ok_or(format!("No item called \"{name}\". Use the exact name as shown in game."))?;
+    Ok(crate::tracked::TrackedItem::new(hit.id, &hit.name))
 }

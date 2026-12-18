@@ -7,16 +7,85 @@ import { Button } from './ui/button';
 import { JitaCompare, Relocation, OrderSlots, Standing, WatchedOrder } from '@/lib/types';
 import { formatISK, formatOrderPrice, displayOrderPrice, signedPct } from '@/lib/calculations';
 import { cn, groupBy } from '@/lib/utils';
-import { Check, ChevronDown, ChevronRight, Copy, ExternalLink } from 'lucide-react';
+import { ArrowDown, ArrowUp, Check, ChevronDown, ChevronRight, Copy, ExternalLink, Star } from 'lucide-react';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from './ui/select';
+import { useTrackedItems } from '@/lib/useTrackedItems';
 
 const STANDING_STYLE: Record<Standing, { label: string; className: string }> = {
   top: { label: 'Top', className: 'bg-green-600/15 text-green-600 dark:text-green-400' },
   tied: { label: 'Tied', className: 'bg-orange-500/15 text-orange-600 dark:text-orange-400' },
   beaten: { label: 'Beaten', className: 'bg-red-600/15 text-red-600 dark:text-red-400' },
+  qtyUndercut: {
+    label: 'Qty undercut',
+    className: 'bg-red-600/25 text-red-700 ring-1 ring-red-600/50 dark:text-red-300',
+  },
   unknown: { label: '?', className: 'bg-muted text-muted-foreground' },
 };
 
 const ACTIVE_KEY = 'watch-active-order';
+const SORT_KEY = 'myOrders.sort';
+/** Sold-out orders stay listed this long (matches the backend). */
+const SOLD_OUT_KEEP_SECS = 10 * 60;
+
+type SortKey = 'status' | 'name' | 'type' | 'price' | 'value' | 'move' | 'changed';
+interface Sort {
+  key: SortKey;
+  desc: boolean;
+}
+
+const SORT_LABELS: Record<SortKey, string> = {
+  status: 'Status (beaten first)',
+  name: 'Name A–Z',
+  type: 'Sell / buy',
+  price: 'Price',
+  value: 'Value (price × left)',
+  move: 'Move gain',
+  changed: 'Recently changed',
+};
+
+/** Columns where biggest-first is the natural first click. */
+const NUMERIC_DESC = new Set<SortKey>(['price', 'value', 'move', 'changed']);
+
+const STATUS_RANK: Record<Standing, number> = { qtyUndercut: 0, beaten: 1, tied: 2, top: 3, unknown: 4 };
+
+function sortValue(w: WatchedOrder, key: SortKey): number | string {
+  switch (key) {
+    case 'status':
+      return STATUS_RANK[w.standing];
+    case 'name':
+      return w.typeName.toLowerCase();
+    case 'type':
+      return w.isBuyOrder ? 1 : 0;
+    case 'price':
+      return w.price;
+    case 'value':
+      return w.price * w.volumeRemain;
+    case 'move':
+      return w.relocation?.bestMove?.gainTotal ?? -Infinity;
+    case 'changed':
+      return Math.max(w.statusChangedAt, w.soldOutAt);
+  }
+}
+
+function sortOrders(orders: WatchedOrder[], sort: Sort): WatchedOrder[] {
+  const dir = sort.desc ? -1 : 1;
+  return [...orders].sort((a, b) => {
+    const x = sortValue(a, sort.key);
+    const y = sortValue(b, sort.key);
+    const c = x < y ? -1 : x > y ? 1 : 0;
+    return c * dir || a.typeName.localeCompare(b.typeName);
+  });
+}
+
+function loadSort(): Sort {
+  try {
+    const v = JSON.parse(localStorage.getItem(SORT_KEY) ?? '');
+    if (v && v.key in SORT_LABELS) return v;
+  } catch {
+    // fall through
+  }
+  return { key: 'status', desc: false };
+}
 const COLLAPSED_KEY = 'myOrders.collapsed';
 
 function loadCollapsed(): Set<string> {
@@ -47,7 +116,7 @@ function summarize(orders: WatchedOrder[]): Summary {
       s.sells++;
       s.sellValue += value;
     }
-    if (w.standing === 'beaten') s.beaten++;
+    if (w.standing === 'beaten' || w.standing === 'qtyUndercut') s.beaten++;
     if (w.relocation?.bestMove) s.moves++;
   }
   return s;
@@ -80,11 +149,27 @@ export function WatchTab() {
   const [error, setError] = useState<string | null>(null);
   const [collapsed, setCollapsed] = useState<Set<string>>(loadCollapsed);
   const [slots, setSlots] = useState<OrderSlots[]>([]);
+  // When the list shown is last session's (0 once a live check arrives).
+  const [savedAt, setSavedAt] = useState(0);
+  const [sort, setSortState] = useState<Sort>(loadSort);
+  const setSort = (next: Sort) => {
+    setSortState(next);
+    localStorage.setItem(SORT_KEY, JSON.stringify(next));
+  };
+  /** Clicking a column sorts by it; clicking it again flips the direction. */
+  const sortBy = (key: SortKey) =>
+    setSort(sort.key === key ? { key, desc: !sort.desc } : { key, desc: NUMERIC_DESC.has(key) });
+  const tracked = useTrackedItems();
+  const trackedIds = new Set(tracked.items.map((i) => i.typeId));
 
   useEffect(() => {
     invoke<WatchedOrder[]>('get_watch_list').then(setList).catch(console.error);
     invoke<OrderSlots[]>('get_order_slots').then(setSlots).catch(console.error);
-    const unlisten = listen<WatchedOrder[]>('watch-list', (e) => setList(e.payload));
+    invoke<number>('watch_list_saved_at').then(setSavedAt).catch(console.error);
+    const unlisten = listen<WatchedOrder[]>('watch-list', (e) => {
+      setList(e.payload);
+      setSavedAt(0);
+    });
     const unlistenSlots = listen<OrderSlots[]>('order-slots', (e) => setSlots(e.payload));
     return () => {
       unlisten.then((fn) => fn());
@@ -122,16 +207,23 @@ export function WatchTab() {
   };
 
   const now = Math.floor(Date.now() / 1000);
-  const all = list ?? [];
+  const everything = list ?? [];
+  // Open orders; sold-out ones get their own group under Favourites.
+  const all = everything.filter((w) => !w.soldOutAt);
+  const soldOut = everything
+    .filter((w) => w.soldOutAt && now - w.soldOutAt < SOLD_OUT_KEEP_SECS)
+    .sort((a, b) => b.soldOutAt - a.soldOutAt);
   const total = summarize(all);
   const changedLastHour = all.filter(
     (w) => w.statusChangedAt > 0 && now - w.statusChangedAt < 3600
   ).length;
   const characters = groupBy(all, (w) => w.characterName);
-  const groupKeys = characters.flatMap(([c, orders]) => [
+  // Tracked items again in their own group at the top, from every character.
+  const favourites = all.filter((w) => trackedIds.has(w.typeId));
+  const groupKeys = ['fav', 'sold', ...characters.flatMap(([c, orders]) => [
     `c:${c}`,
     ...groupBy(orders, (w) => String(w.locationId)).map(([l]) => `l:${c}:${l}`),
-  ]);
+  ])];
 
   return (
     <div className="flex flex-col gap-4 p-6">
@@ -148,7 +240,27 @@ export function WatchTab() {
             )}
           </CardTitle>
           {all.length > 0 && (
-            <div className="flex gap-1">
+            <div className="flex items-center gap-1">
+              <Select value={sort.key} onValueChange={(v) => setSort({ key: v as SortKey, desc: sort.desc })}>
+                <SelectTrigger className="h-8 w-48 text-xs">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {(Object.keys(SORT_LABELS) as SortKey[]).map((k) => (
+                    <SelectItem key={k} value={k}>
+                      Sort: {SORT_LABELS[k]}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => setSort({ ...sort, desc: !sort.desc })}
+                title={sort.desc ? 'Descending: click for ascending' : 'Ascending: click for descending'}
+              >
+                {sort.desc ? <ArrowDown className="h-4 w-4" /> : <ArrowUp className="h-4 w-4" />}
+              </Button>
               <Button variant="ghost" size="sm" onClick={() => saveCollapsed(new Set())}>
                 Expand all
               </Button>
@@ -160,6 +272,12 @@ export function WatchTab() {
         </CardHeader>
         <CardContent>
           {error && <p className="mb-2 text-sm text-red-600">{error}</p>}
+          {savedAt > 0 && (list?.length ?? 0) > 0 && (
+            <p className="mb-2 text-sm text-orange-600 dark:text-orange-400">
+              Showing your orders from {timeAgo(now - savedAt)} (last session). Checking ESI now; this
+              updates within a minute.
+            </p>
+          )}
           {list === null || list.length === 0 ? (
             <p className="text-sm text-muted-foreground">
               {list === null
@@ -168,6 +286,69 @@ export function WatchTab() {
             </p>
           ) : (
             <div className="space-y-4">
+              {favourites.length > 0 && (
+                <div className="rounded-md border border-yellow-400/60">
+                  <GroupHeader
+                    open={!collapsed.has('fav')}
+                    onToggle={() => toggle('fav')}
+                    title={
+                      <>
+                        <Star className="mr-1 h-4 w-4 fill-yellow-400 text-yellow-500" />
+                        Favourites
+                      </>
+                    }
+                    summary={summarize(favourites)}
+                    className="bg-yellow-400/10 px-3 py-2 font-semibold"
+                  />
+                  {!collapsed.has('fav') && (
+                    <div className="px-3 pb-3">
+                      <OrderTable
+                        orders={favourites}
+                        now={now}
+                        copied={copied}
+                        active={active}
+                        trackedIds={trackedIds}
+                        onToggleTracked={tracked.toggle}
+                        sort={sort}
+                        onSort={sortBy}
+                        onCopy={copy}
+                        onOpen={openInGame}
+                        showWhere
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
+              {soldOut.length > 0 && (
+                <div className="rounded-md border border-green-600/40">
+                  <GroupHeader
+                    open={!collapsed.has('sold')}
+                    onToggle={() => toggle('sold')}
+                    title={<>Recently sold out ({soldOut.length})</>}
+                    summary={summarize([])}
+                    hideSummary
+                    className="bg-green-600/10 px-3 py-2 font-semibold"
+                  />
+                  {!collapsed.has('sold') && (
+                    <div className="px-3 pb-3">
+                      <p className="pt-2 text-xs text-muted-foreground">
+                        Kept for 10 minutes after selling out so you can open the market and relist.
+                      </p>
+                      <OrderTable
+                        orders={soldOut}
+                        now={now}
+                        copied={copied}
+                        active={active}
+                        trackedIds={trackedIds}
+                        onToggleTracked={tracked.toggle}
+                        onCopy={copy}
+                        onOpen={openInGame}
+                        showWhere
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
               {characters.map(([character, orders]) => {
                 const cKey = `c:${character}`;
                 const open = !collapsed.has(cKey);
@@ -207,6 +388,10 @@ export function WatchTab() {
                                   now={now}
                                   copied={copied}
                                   active={active}
+                                  trackedIds={trackedIds}
+                                  onToggleTracked={tracked.toggle}
+                                  sort={sort}
+                                  onSort={sortBy}
                                   onCopy={copy}
                                   onOpen={openInGame}
                                 />
@@ -241,10 +426,11 @@ interface GroupHeaderProps {
   onToggle: () => void;
   title: React.ReactNode;
   summary: Summary;
+  hideSummary?: boolean;
   className?: string;
 }
 
-function GroupHeader({ open, onToggle, title, summary, className }: GroupHeaderProps) {
+function GroupHeader({ open, onToggle, title, summary, hideSummary, className }: GroupHeaderProps) {
   const Chevron = open ? ChevronDown : ChevronRight;
   return (
     <button
@@ -255,7 +441,7 @@ function GroupHeader({ open, onToggle, title, summary, className }: GroupHeaderP
         <Chevron className="h-4 w-4" />
         {title}
       </span>
-      <SummaryText s={summary} />
+      {!hideSummary && <SummaryText s={summary} />}
     </button>
   );
 }
@@ -320,27 +506,62 @@ interface OrderTableProps {
   copied: number | null;
   /** Last copied or opened order, highlighted. */
   active: number | null;
+  /** Items on the tracked list (starred). */
+  trackedIds: Set<number>;
+  onToggleTracked: (typeId: number, name: string) => void;
+  /** Show each order's character and location (for mixed lists). */
+  showWhere?: boolean;
+  /** Sort order and column-click handler; without them rows keep their order. */
+  sort?: Sort;
+  onSort?: (key: SortKey) => void;
   onCopy: (w: WatchedOrder) => void;
   onOpen: (w: WatchedOrder) => void;
 }
 
-function OrderTable({ orders, now, copied, active, onCopy, onOpen }: OrderTableProps) {
+function OrderTable({
+  orders,
+  now,
+  copied,
+  active,
+  trackedIds,
+  onToggleTracked,
+  showWhere,
+  sort,
+  onSort,
+  onCopy,
+  onOpen,
+}: OrderTableProps) {
+  const rows = sort ? sortOrders(orders, sort) : orders;
+  const head = (label: string, key: SortKey, className: string) => (
+    <th className={className}>
+      {onSort ? (
+        <button className="inline-flex items-center gap-0.5 hover:text-foreground" onClick={() => onSort(key)}>
+          {label}
+          {sort?.key === key &&
+            (sort.desc ? <ArrowDown className="h-3 w-3" /> : <ArrowUp className="h-3 w-3" />)}
+        </button>
+      ) : (
+        label
+      )}
+    </th>
+  );
   return (
     <table className="w-full text-sm">
       <thead className="text-left text-xs text-muted-foreground">
         <tr>
-          <th className="py-2">Item</th>
-          <th className="py-2 text-right">Yours</th>
+          {head('Item', 'name', 'py-2')}
+          {head('Yours', 'price', 'py-2 text-right')}
           <th className="py-2 text-right">Best other</th>
-          <th className="py-2 text-center">Status</th>
+          {head('Status', 'status', 'py-2 text-center')}
           <th className="py-2 text-right">Retake at</th>
-          <th className="py-2 pl-3">Advice</th>
+          {head('Advice', 'move', 'py-2 pl-3')}
           <th />
         </tr>
       </thead>
       <tbody className="divide-y">
-        {orders.map((w) => {
+        {rows.map((w) => {
           const style = STANDING_STYLE[w.standing];
+          const soldAgo = w.soldOutAt ? now - w.soldOutAt : -1;
           const sinceChange = w.statusChangedAt > 0 ? now - w.statusChangedAt : -1;
           const fresh = sinceChange >= 0 && sinceChange < 15 * 60;
           return (
@@ -348,12 +569,28 @@ function OrderTable({ orders, now, copied, active, onCopy, onOpen }: OrderTableP
               key={w.orderId}
               className={cn(
                 'align-top',
-                fresh && 'bg-yellow-500/10',
+                fresh && soldAgo < 0 && 'bg-yellow-500/10',
+                soldAgo >= 0 && 'opacity-75',
+                trackedIds.has(w.typeId) && 'border-l-4 border-l-yellow-400',
                 w.orderId === active && 'bg-sky-500/15 outline outline-2 -outline-offset-2 outline-sky-500'
               )}
             >
               <td className="py-2 pl-1">
                 <div className="font-medium">
+                  <button
+                    onClick={() => onToggleTracked(w.typeId, w.typeName)}
+                    className="mr-1 align-[-2px]"
+                    title={trackedIds.has(w.typeId) ? 'Tracked: click to stop' : 'Track this item (always alert)'}
+                  >
+                    <Star
+                      className={cn(
+                        'h-3.5 w-3.5',
+                        trackedIds.has(w.typeId)
+                          ? 'fill-yellow-400 text-yellow-500'
+                          : 'text-muted-foreground/50 hover:text-yellow-500'
+                      )}
+                    />
+                  </button>
                   <span
                     className={cn(
                       'mr-1 rounded px-1 text-xs',
@@ -366,17 +603,47 @@ function OrderTable({ orders, now, copied, active, onCopy, onOpen }: OrderTableP
                 </div>
                 <div className="text-xs text-muted-foreground">
                   {w.volumeRemain}/{w.volumeTotal}
+                  {showWhere && ` · ${w.characterName} · ${w.locationName}`}
                 </div>
               </td>
-              <td className="py-2 text-right">{formatISK(w.price)}</td>
+              <td className="py-2 text-right">
+                {formatISK(w.price)}
+                {w.volumeRemain > 1 && (
+                  <div className="text-xs text-muted-foreground" title="Price × amount left">
+                    {formatISK(w.price * w.volumeRemain)}
+                  </div>
+                )}
+              </td>
               <td className="py-2 text-right">
                 {w.bestCompetitor >= 0 ? formatISK(w.bestCompetitor) : '—'}
+                {w.unitsAhead > 0 && (
+                  <div
+                    className={cn(
+                      'text-xs',
+                      w.unitsAhead > w.volumeRemain ? 'font-medium text-red-600 dark:text-red-400' : 'text-muted-foreground'
+                    )}
+                    title="Units listed at a better price than yours, against what you have left"
+                  >
+                    {w.unitsAhead.toLocaleString('en-US')} ahead · you {w.volumeRemain.toLocaleString('en-US')}
+                  </div>
+                )}
               </td>
               <td className="py-2 text-center">
-                <span className={cn('rounded px-2 py-0.5 text-xs font-semibold', style.className)}>
-                  {style.label}
-                </span>
-                {sinceChange >= 0 && sinceChange < 86400 && (
+                {soldAgo >= 0 ? (
+                  <>
+                    <span className="rounded bg-green-600/15 px-2 py-0.5 text-xs font-semibold text-green-600 dark:text-green-400">
+                      {w.isBuyOrder ? 'Filled' : 'Sold out'}
+                    </span>
+                    <div className="mt-1 text-xs text-muted-foreground">
+                      {timeAgo(soldAgo)} · {Math.max(1, Math.ceil((SOLD_OUT_KEEP_SECS - soldAgo) / 60))} min left
+                    </div>
+                  </>
+                ) : (
+                  <span className={cn('rounded px-2 py-0.5 text-xs font-semibold', style.className)}>
+                    {style.label}
+                  </span>
+                )}
+                {soldAgo < 0 && sinceChange >= 0 && sinceChange < 86400 && (
                   <div
                     className={cn('mt-1 text-xs', fresh ? 'font-medium' : 'text-muted-foreground')}
                     title={new Date(w.statusChangedAt * 1000).toLocaleString()}

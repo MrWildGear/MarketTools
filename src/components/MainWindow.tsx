@@ -8,6 +8,7 @@ import { ShippingTab } from './ShippingTab';
 import { AccountTab } from './AccountTab';
 import { AlertsTab } from './AlertsTab';
 import { WatchTab } from './WatchTab';
+import { TrackedItemsTab } from './TrackedItemsTab';
 import { ShipListTab } from './ShipListTab';
 import { useAlerts } from '@/lib/useAlerts';
 import { useShippingRoutes } from '@/lib/useShippingRoutes';
@@ -119,6 +120,7 @@ export function MainWindow({
                 <TabsTrigger value="trade">Trade</TabsTrigger>
                 <TabsTrigger value="range">Range</TabsTrigger>
                 <TabsTrigger value="shipping">Shipping</TabsTrigger>
+                <TabsTrigger value="tracked">Tracked</TabsTrigger>
                 <TabsTrigger value="account">Account</TabsTrigger>
               </TabsList>
             </div>
@@ -137,6 +139,9 @@ export function MainWindow({
                 onRoutesChange={saveRoutes}
                 currentLocationId={exportState.analysis?.market.sellLocationId ?? -1}
               />
+            </TabsContent>
+            <TabsContent value="tracked" className="m-0">
+              <TrackedItemsTab />
             </TabsContent>
             <TabsContent value="account" className="m-0">
               <AccountTab />

@@ -14,13 +14,16 @@ pub enum Standing {
     Top,
     /// Someone else has the same best price.
     Tied,
-    /// Someone has a better price.
+    /// Someone has a better price, with no more units ahead of you than you have.
     Beaten,
+    /// Undercut (or outbid) by more units than you have left: they will take
+    /// the buyers (sellers) for longer.
+    QtyUndercut,
     /// No book data (e.g. no structure access).
     Unknown,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WatchedOrder {
     pub order_id: i64,
@@ -57,6 +60,34 @@ pub struct WatchedOrder {
     /// book was reused; 0 when the prices are current.
     #[serde(default)]
     pub prices_from: u64,
+    /// Unix seconds when the order sold out (or the buy order filled); 0 while
+    /// open. Sold-out orders stay listed for a while so you can relist.
+    #[serde(default)]
+    pub sold_out_at: u64,
+    /// Units others list at a better price than yours (0 when on top).
+    #[serde(default)]
+    pub units_ahead: i64,
+}
+
+impl Standing {
+    /// Someone has a better price (either kind of undercut).
+    pub fn is_beaten(self) -> bool {
+        matches!(self, Standing::Beaten | Standing::QtyUndercut)
+    }
+}
+
+/// Units other people list at a better price than `price` (cheaper sells,
+/// higher buys) for the same type, side and location.
+pub fn units_ahead(order: &Order, book: &[EsiOrder], mine: &HashSet<i64>, price: f64) -> i64 {
+    book.iter()
+        .filter(|o| {
+            o.type_id == order.type_id
+                && o.is_buy_order == order.is_buy_order
+                && !mine.contains(&o.order_id)
+                && if order.is_buy_order { o.price > price } else { o.price < price }
+        })
+        .map(|o| o.volume_remain)
+        .sum()
 }
 
 /// Best (lowest) sell and (highest) buy for `type_id` in `book`, skipping
@@ -104,7 +135,12 @@ pub fn evaluate(order: &Order, book: &[EsiOrder], mine: &HashSet<i64>) -> (f64, 
 
     let beaten = if order.is_buy_order { best > price } else { best < price };
     let standing = if beaten {
-        Standing::Beaten
+        // Compare their stack ahead of you with what you still have to sell.
+        if units_ahead(order, book, mine, price) > order.volume_remain {
+            Standing::QtyUndercut
+        } else {
+            Standing::Beaten
+        }
     } else if (best - price).abs() < 0.005 {
         Standing::Tied
     } else {
@@ -173,7 +209,7 @@ impl WatchState {
         let mut next = HashMap::new();
         for w in list {
             match w.standing {
-                Standing::Beaten => {
+                Standing::Beaten | Standing::QtyUndercut => {
                     if !self.beaten.contains_key(&w.order_id) {
                         out.push(w);
                     }
@@ -245,7 +281,36 @@ mod tests {
             vs_jita: None,
             relocation: None,
             prices_from: 0,
+            sold_out_at: 0,
+            units_ahead: 0,
         }
+    }
+
+    #[test]
+    fn bigger_stack_ahead_is_a_quantity_undercut() {
+        let mine = HashSet::from([1]);
+        let mut big = book(2, 95.0, false);
+        // You have 5 left. 5 ahead: plain beaten. 6 ahead: quantity undercut.
+        big.volume_remain = 5;
+        let b = vec![book(1, 100.0, false), big.clone()];
+        assert_eq!(evaluate(&my_order(1, 100.0, false), &b, &mine).2, Standing::Beaten);
+        let mut more = book(3, 99.0, false);
+        more.volume_remain = 1;
+        let b = vec![book(1, 100.0, false), big, more];
+        assert_eq!(evaluate(&my_order(1, 100.0, false), &b, &mine).2, Standing::QtyUndercut);
+        assert_eq!(units_ahead(&my_order(1, 100.0, false), &b, &mine, 100.0), 6);
+        // Buy side: higher bids count.
+        let mut bid = book(4, 60.0, true);
+        bid.volume_remain = 9;
+        let b = vec![book(1, 50.0, true), bid];
+        assert_eq!(evaluate(&my_order(1, 50.0, true), &b, &mine).2, Standing::QtyUndercut);
+    }
+
+    #[test]
+    fn quantity_undercut_alerts_once_like_beaten() {
+        let mut st = WatchState::default();
+        assert_eq!(st.newly_beaten(&[watched(1, Standing::QtyUndercut)]).len(), 1);
+        assert!(st.newly_beaten(&[watched(1, Standing::Beaten)]).is_empty());
     }
 
     #[test]

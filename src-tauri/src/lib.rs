@@ -4,6 +4,7 @@ mod assets;
 mod commands;
 mod contracts;
 mod esi;
+mod eve_window;
 mod file_watcher;
 mod firesale;
 mod market_parser;
@@ -18,6 +19,7 @@ mod settings;
 mod shiplist;
 mod shipping;
 mod slots;
+mod tracked;
 mod standings;
 mod watch;
 
@@ -78,8 +80,15 @@ pub fn run() {
                 auth: esi::auth::Auth::load(&profiles_dir, reqwest::Client::new()),
             });
             // Order and contract alerts
-            let watch_list: poller::WatchList = Default::default();
+            // Show the last session's orders until the first live check.
+            let saved = poller::load_saved_watch_list(&profiles_dir);
+            let watch_list: poller::WatchList =
+                std::sync::Arc::new(tokio::sync::RwLock::new(saved.orders.clone()));
             app.manage(watch_list.clone());
+            let saved_at: poller::WatchListSavedAt = std::sync::Arc::new(
+                std::sync::atomic::AtomicU64::new(if saved.orders.is_empty() { 0 } else { saved.saved_at }),
+            );
+            app.manage(saved_at.clone());
             let slot_list: poller::SlotList = Default::default();
             app.manage(slot_list.clone());
             let poller = poller::Poller::new(
@@ -88,6 +97,8 @@ pub fn run() {
                 profiles_dir.clone(),
                 watch_list,
                 slot_list,
+                &saved,
+                saved_at,
             );
             tauri::async_runtime::spawn(poller.run());
             app.manage(services);
@@ -170,6 +181,10 @@ pub fn run() {
             commands::test_alert,
             commands::get_watch_list,
             commands::get_order_slots,
+            commands::watch_list_saved_at,
+            commands::load_tracked_items,
+            commands::save_tracked_items,
+            commands::find_type_by_name,
             commands::open_market_in_game,
             commands::load_trade_skills,
             commands::toggle_price_popup,

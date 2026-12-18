@@ -172,6 +172,18 @@ impl EsiClient {
         Ok(out)
     }
 
+    /// POST a JSON body to a public route and decode the answer.
+    pub async fn post_json<B: serde::Serialize, T: DeserializeOwned>(&self, path: &str, body: &B) -> Result<T> {
+        let url = format!("{BASE_URL}{path}?datasource=tranquility");
+        let resp = self.http.post(&url).json(body).send().await?;
+        let status = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        if !status.is_success() {
+            return Err(anyhow!("ESI {status} for {path}: {text}"));
+        }
+        serde_json::from_str(&text).with_context(|| format!("decoding {path}"))
+    }
+
     /// POST with no body to an authed route (e.g. the in-game UI routes).
     pub async fn post_empty(&self, path: &str, token: &str) -> Result<()> {
         let sep = if path.contains('?') { '&' } else { '?' };

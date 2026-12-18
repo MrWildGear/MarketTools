@@ -9,7 +9,7 @@
 use crate::pricing;
 use crate::profile::Profile;
 use crate::shipping::{self, Place, ShippingRoute};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// Best price from other people at one market.
 #[derive(Debug, Clone)]
@@ -37,7 +37,7 @@ pub struct Stock {
     pub jita_sell: f64,
 }
 
-#[derive(Debug, Clone, Serialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct MarketOption {
     pub location_id: i64,
@@ -55,7 +55,7 @@ pub struct MarketOption {
     pub gain_total: f64,
 }
 
-#[derive(Debug, Clone, Serialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Relocation {
     /// Price it sells at if kept here, -1 when there is no market here.

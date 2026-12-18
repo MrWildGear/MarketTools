@@ -41,6 +41,12 @@ pub struct Alert {
     pub character_name: String,
     /// Unix seconds.
     pub time: u64,
+    /// About an item on your tracked list: sent even if this kind is off.
+    #[serde(default)]
+    pub tracked: bool,
+    /// Ping @here on Discord.
+    #[serde(default)]
+    pub ping: bool,
 }
 
 impl Alert {
@@ -54,6 +60,8 @@ impl Alert {
                 .duration_since(UNIX_EPOCH)
                 .unwrap_or_default()
                 .as_secs(),
+            tracked: false,
+            ping: false,
         }
     }
 }
@@ -179,7 +187,7 @@ fn discord_color(kind: AlertKind) -> u32 {
 }
 
 async fn post_discord(http: &reqwest::Client, webhook: &str, alert: &Alert) -> anyhow::Result<()> {
-    let body = serde_json::json!({
+    let mut body = serde_json::json!({
         "username": "Market Toolbox",
         "embeds": [{
             "color": discord_color(alert.kind),
@@ -188,6 +196,10 @@ async fn post_discord(http: &reqwest::Client, webhook: &str, alert: &Alert) -> a
             "footer": { "text": alert.character_name },
         }]
     });
+    if alert.ping {
+        body["content"] = "@here".into();
+        body["allowed_mentions"] = serde_json::json!({ "parse": ["everyone"] });
+    }
     let resp = http.post(webhook).json(&body).send().await?;
     if !resp.status().is_success() {
         anyhow::bail!("Discord webhook returned {}", resp.status());
@@ -198,7 +210,7 @@ async fn post_discord(http: &reqwest::Client, webhook: &str, alert: &Alert) -> a
 /// Send an alert to every enabled channel.
 pub async fn dispatch(app: &AppHandle, data_dir: &Path, http: &reqwest::Client, alert: Alert) {
     let settings = AlertSettings::load(data_dir);
-    if !settings.wants(alert.kind) {
+    if !settings.wants(alert.kind) && !alert.tracked {
         return;
     }
 

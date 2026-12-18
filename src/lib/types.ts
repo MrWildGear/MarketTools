@@ -171,6 +171,9 @@ export interface Alert {
   characterName: string;
   /** Unix seconds. */
   time: number;
+  /** About a tracked item (starred, sent even if this kind is off). */
+  tracked?: boolean;
+  ping?: boolean;
 }
 
 export interface AlertSettings {
@@ -191,7 +194,8 @@ export interface OrderSlots {
   max: number;
 }
 
-export type Standing = 'top' | 'tied' | 'beaten' | 'unknown';
+/** qtyUndercut: beaten by more units than you have left. */
+export type Standing = 'top' | 'tied' | 'beaten' | 'qtyUndercut' | 'unknown';
 
 /** One of your open orders compared with the live market. */
 export interface WatchedOrder {
@@ -226,6 +230,10 @@ export interface WatchedOrder {
   relocation: Relocation | null;
   /** Unix seconds of reused market prices when ESI failed; 0 when current. */
   pricesFrom: number;
+  /** Unix seconds when it sold out (or filled); 0 while open. Kept 10 minutes. */
+  soldOutAt: number;
+  /** Units others list at a better price than yours. */
+  unitsAhead: number;
 }
 
 export interface MarketOption {
@@ -389,4 +397,14 @@ export interface ShipListSettings {
   locations: number[] | null;
   cargoM3: number | null;
   to: number | null;
+}
+
+/** An item whose sales and undercuts always alert (Settings → Tracked). */
+export interface TrackedItem {
+  typeId: number;
+  name: string;
+  sales: boolean;
+  undercuts: boolean;
+  discordPing: boolean;
+  note: string;
 }
