@@ -510,15 +510,248 @@ pub async fn analyze_export(
         };
 
     let routes = crate::shipping::load_routes(&get_app_data_dir(&app)?).unwrap_or_default();
+    let system_id = if location >= 0 {
+        services.location(location).await.map_or(0, |s| s.system_id)
+    } else {
+        0
+    };
     let mut analysis = crate::analysis::analyze(&crate::analysis::AnalysisInput {
         export: &market,
         reference: reference.as_ref(),
         standings: standings.as_ref(),
         profile: &profile,
         routes: &routes,
+        system_id,
         route_override: route_override.as_deref(),
         quantity,
     });
     analysis.standings_error = standings_error;
     Ok(Some(analysis))
+}
+
+/// Stock and market prices behind the ship list, reused for a few minutes so
+/// changing a filter doesn't refetch.
+pub struct ShipListSnapshot {
+    at: std::time::Instant,
+    stock: Vec<crate::shiplist::StockItem>,
+    quotes: std::collections::HashMap<i64, Vec<crate::relocate::MarketQuote>>,
+    warnings: Vec<String>,
+}
+
+pub type ShipListCache = Arc<tokio::sync::Mutex<Option<ShipListSnapshot>>>;
+
+async fn ship_list_snapshot(
+    services: &MarketServices,
+    orders: &[crate::watch::WatchedOrder],
+    routes: &[ShippingRoute],
+) -> ShipListSnapshot {
+    use crate::market_source::JITA_4_4;
+    use futures::stream::{self, StreamExt};
+    use std::collections::{HashMap, HashSet};
+
+    let characters = services.auth.characters().await;
+    let (lines, mut warnings) = crate::assets::fetch_stock(services, &characters).await;
+
+    let mut types: Vec<i64> = lines.iter().map(|l| l.type_id).collect();
+    types.sort_unstable();
+    types.dedup();
+    let infos: HashMap<i64, crate::esi::universe::TypeInfo> = stream::iter(types.iter().copied())
+        .map(|t| async move { (t, services.universe.type_info(&services.esi, t).await) })
+        .buffer_unordered(8)
+        .filter_map(|(t, r)| async move { r.ok().map(|i| (t, i)) })
+        .collect()
+        .await;
+
+    // Price at Jita, where the stock is, where you have orders, and route destinations.
+    let mut markets: Vec<i64> = lines.iter().map(|l| l.location_id).collect();
+    markets.push(JITA_4_4);
+    markets.extend(orders.iter().map(|o| o.location_id));
+    markets.extend(routes.iter().flat_map(|r| r.end_ids()));
+    markets.sort_unstable();
+    markets.dedup();
+
+    let mine: HashSet<i64> = orders.iter().map(|o| o.order_id).collect();
+    let mut places: HashMap<i64, (String, i64)> = HashMap::new();
+    let mut quotes: HashMap<i64, Vec<crate::relocate::MarketQuote>> = HashMap::new();
+    let mut jita: HashMap<i64, f64> = HashMap::new();
+    for m in &markets {
+        let place = match services.location(*m).await {
+            Ok(s) => (s.name, s.system_id),
+            Err(_) => (format!("Location {m}"), 0),
+        };
+        places.insert(*m, place.clone());
+        let book = match services.orders_at(*m, &types).await {
+            Ok(b) => b,
+            // Many stock locations (e.g. a station without a market you use,
+            // or a structure you can't dock at) simply have no prices.
+            Err(e) => {
+                eprintln!("Ship list: no market data at {}: {e}", place.0);
+                continue;
+            }
+        };
+        for t in &types {
+            let (sell, _) = crate::watch::best_prices(&book, *t, &mine);
+            if *m == JITA_4_4 {
+                jita.insert(*t, sell);
+            }
+            if sell > 0.0 {
+                quotes.entry(*t).or_default().push(crate::relocate::MarketQuote {
+                    location_id: *m,
+                    location_name: place.0.clone(),
+                    system_id: place.1,
+                    best_sell: sell,
+                });
+            }
+        }
+    }
+
+    let stock: Vec<crate::shiplist::StockItem> = lines
+        .into_iter()
+        .map(|l| {
+            let info = infos.get(&l.type_id);
+            let (location_name, system_id) = places
+                .get(&l.location_id)
+                .cloned()
+                .unwrap_or_else(|| (format!("Location {}", l.location_id), 0));
+            crate::shiplist::StockItem {
+                owner: l.owner,
+                type_id: l.type_id,
+                type_name: info.map_or_else(|| format!("Type {}", l.type_id), |i| i.name.clone()),
+                quantity: l.quantity,
+                location_id: l.location_id,
+                location_name,
+                system_id,
+                volume: info.map_or(-1.0, |i| i.volume),
+                jita_sell: jita.get(&l.type_id).copied().unwrap_or(-1.0),
+            }
+        })
+        .collect();
+    if characters.is_empty() {
+        warnings.push("Log in on the Account tab to read your assets.".into());
+    }
+    eprintln!(
+        "Ship list: {} stacks of {} types, priced at {} markets, {} warnings",
+        stock.len(),
+        types.len(),
+        markets.len(),
+        warnings.len()
+    );
+    ShipListSnapshot {
+        at: std::time::Instant::now(),
+        stock,
+        quotes,
+        warnings,
+    }
+}
+
+/// What to haul where, from your hangars. Only `refresh` reads assets and
+/// prices (it can take a while); otherwise the last data is reused, and None
+/// comes back until it has been loaded once.
+#[tauri::command]
+pub async fn build_ship_list(
+    profile: ProfileDto,
+    filter: crate::shiplist::ShipFilter,
+    refresh: bool,
+    app: AppHandle,
+    cache: State<'_, ShipListCache>,
+    services: State<'_, Arc<MarketServices>>,
+    watch_list: State<'_, crate::poller::WatchList>,
+) -> Result<Option<crate::shiplist::ShipList>, String> {
+    let profile: Profile = profile.into();
+    let routes = crate::shipping::load_routes(&get_app_data_dir(&app)?).unwrap_or_default();
+    if refresh {
+        // Fetch without holding the cache, so filters and other lookups don't wait.
+        let orders = watch_list.read().await.clone();
+        let snap = ship_list_snapshot(&services, &orders, &routes).await;
+        *cache.lock().await = Some(snap);
+    }
+    let cache = cache.lock().await;
+    let Some(snap) = cache.as_ref() else {
+        return Ok(None);
+    };
+    let mut list = crate::shiplist::build(&snap.stock, &snap.quotes, &routes, &profile, &filter);
+    list.warnings = snap.warnings.clone();
+    list.data_age_secs = snap.at.elapsed().as_secs();
+    Ok(Some(list))
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ExcludedItem {
+    pub type_id: i64,
+    pub name: String,
+}
+
+/// Saved ship list filters (the search box is not saved).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ShipListSettings {
+    pub excluded: Vec<ExcludedItem>,
+    /// Stock locations to include; None means all.
+    pub locations: Option<Vec<i64>>,
+    pub cargo_m3: Option<f64>,
+    /// Destination picked in the "to" list; None means every destination.
+    pub to: Option<i64>,
+}
+
+#[tauri::command]
+pub async fn load_ship_list_settings(app: AppHandle) -> Result<ShipListSettings, String> {
+    let path = get_app_data_dir(&app)?.join("ship_list_settings.json");
+    Ok(std::fs::read_to_string(path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default())
+}
+
+#[tauri::command]
+pub async fn save_ship_list_settings(app: AppHandle, settings: ShipListSettings) -> Result<(), String> {
+    let path = get_app_data_dir(&app)?.join("ship_list_settings.json");
+    let json = serde_json::to_string_pretty(&settings).map_err(|e| e.to_string())?;
+    std::fs::write(path, json).map_err(|e| e.to_string())
+}
+
+/// A station or structure as a route end (name and system from ESI).
+#[tauri::command]
+pub async fn location_info(
+    location_id: i64,
+    services: State<'_, Arc<MarketServices>>,
+) -> Result<crate::shipping::RouteEnd, String> {
+    let s = services.location(location_id).await.map_err(|e| e.to_string())?;
+    Ok(crate::shipping::RouteEnd {
+        location_id,
+        name: s.name,
+        system_id: s.system_id,
+    })
+}
+
+/// Places you could use as route ends: Jita, where you have orders, and where
+/// your stock is (once the ship list has been loaded).
+#[tauri::command]
+pub async fn known_locations(
+    services: State<'_, Arc<MarketServices>>,
+    watch_list: State<'_, crate::poller::WatchList>,
+    cache: State<'_, ShipListCache>,
+) -> Result<Vec<crate::shipping::RouteEnd>, String> {
+    let mut ids: Vec<i64> = vec![crate::market_source::JITA_4_4];
+    ids.extend(watch_list.read().await.iter().map(|o| o.location_id));
+    // Skip the ship list's places if it is busy rather than wait for it.
+    if let Ok(guard) = cache.try_lock() {
+        if let Some(snap) = guard.as_ref() {
+            ids.extend(snap.stock.iter().map(|s| s.location_id));
+        }
+    }
+    ids.sort_unstable();
+    ids.dedup();
+    let mut out = Vec::new();
+    for id in ids {
+        if let Ok(s) = services.location(id).await {
+            out.push(crate::shipping::RouteEnd {
+                location_id: id,
+                name: s.name,
+                system_id: s.system_id,
+            });
+        }
+    }
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(out)
 }

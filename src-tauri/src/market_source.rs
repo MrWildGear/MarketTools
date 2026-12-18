@@ -138,19 +138,38 @@ impl MarketServices {
                 .await?;
             out.extend(all.into_iter().filter(|o| type_ids.contains(&o.type_id)));
         } else {
-            let station = self.universe.station(&self.esi, location_id).await?;
-            for type_id in type_ids {
-                let orders: Vec<EsiOrder> = self
-                    .esi
-                    .get_all_pages(
-                        &format!(
-                            "/markets/{}/orders/?order_type=all&type_id={type_id}",
-                            station.region_id
-                        ),
-                        None,
-                    )
-                    .await?;
-                out.extend(orders);
+            // One request per type, 8 at a time. A type that fails is skipped
+            // (it just has no prices) unless every type fails.
+            use futures::stream::{self, StreamExt};
+            let region = self.universe.station(&self.esi, location_id).await?.region_id;
+            let results: Vec<Result<Vec<EsiOrder>>> = stream::iter(type_ids.iter().copied())
+                .map(|type_id| async move {
+                    self.esi
+                        .get_all_pages(
+                            &format!("/markets/{region}/orders/?order_type=all&type_id={type_id}"),
+                            None,
+                        )
+                        .await
+                })
+                .buffer_unordered(8)
+                .collect()
+                .await;
+            let mut last_error = None;
+            let mut failed = 0;
+            for r in results {
+                match r {
+                    Ok(orders) => out.extend(orders),
+                    Err(e) => {
+                        failed += 1;
+                        last_error = Some(e);
+                    }
+                }
+            }
+            if let Some(e) = last_error {
+                if failed == type_ids.len() {
+                    return Err(e);
+                }
+                eprintln!("Market at {location_id}: {failed} of {} types failed: {e}", type_ids.len());
             }
         }
         out.retain(|o| o.location_id == location_id);

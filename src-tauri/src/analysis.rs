@@ -23,6 +23,8 @@ pub struct AnalysisInput<'a> {
     /// The profile as edited in the UI (may be unsaved).
     pub profile: &'a Profile,
     pub routes: &'a [ShippingRoute],
+    /// Solar system of the export's station, 0 if unknown.
+    pub system_id: i64,
     /// Route name picked by hand; falls back to automatic when it doesn't exist.
     pub route_override: Option<&'a str>,
     /// Units for the shipping numbers (at least 1).
@@ -81,7 +83,10 @@ pub fn analyze(input: &AnalysisInput) -> ExportAnalysis {
         .and_then(|name| input.routes.iter().find(|r| r.name == name));
     let route = match manual {
         Some(r) => Some((r, RouteSource::Manual)),
-        None => shipping::route_for_location(input.routes, location),
+        None => shipping::route_for_location(
+            input.routes,
+            shipping::Place { location_id: location, system_id: input.system_id },
+        ),
     };
 
     let jita = input.reference.and_then(|r| r.jita.as_ref());
@@ -188,15 +193,22 @@ mod tests {
         }
     }
 
+    /// Runs between Jita and `destinations`.
     fn route(name: &str, destinations: Vec<i64>, is_default: bool) -> ShippingRoute {
         ShippingRoute {
             name: name.into(),
-            destination_ids: destinations,
-            destination_names: vec![],
+            from: vec![crate::shipping::RouteEnd::jita()],
+            to: destinations
+                .into_iter()
+                .map(|location_id| crate::shipping::RouteEnd {
+                    location_id,
+                    name: String::new(),
+                    system_id: 0,
+                })
+                .collect(),
             isk_per_m3: 10.0,
-            collateral_pct: 0.0,
-            min_fee: 0.0,
             is_default,
+            ..Default::default()
         }
     }
 
@@ -218,6 +230,7 @@ mod tests {
             standings: None,
             profile,
             routes,
+            system_id: 0,
             route_override: None,
             quantity: 1.0,
         }
@@ -342,10 +355,11 @@ mod tests {
     #[test]
     fn route_for_location_prefers_destination() {
         let routes = [route("Default", vec![], true), route("Here", vec![STATION], false)];
-        let (r, src) = shipping::route_for_location(&routes, STATION).unwrap();
+        let at = |location_id| shipping::Place { location_id, system_id: 0 };
+        let (r, src) = shipping::route_for_location(&routes, at(STATION)).unwrap();
         assert_eq!((r.name.as_str(), src), ("Here", RouteSource::Destination));
-        let (r, src) = shipping::route_for_location(&routes, 1).unwrap();
+        let (r, src) = shipping::route_for_location(&routes, at(1)).unwrap();
         assert_eq!((r.name.as_str(), src), ("Default", RouteSource::Default));
-        assert!(shipping::route_for_location(&routes[1..], 1).is_none());
+        assert!(shipping::route_for_location(&routes[1..], at(1)).is_none());
     }
 }

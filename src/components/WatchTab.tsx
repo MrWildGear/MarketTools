@@ -5,8 +5,8 @@ import { writeText } from '@tauri-apps/plugin-clipboard-manager';
 import { Card, CardContent, CardHeader, CardTitle } from './ui/card';
 import { Button } from './ui/button';
 import { JitaCompare, Relocation, Standing, WatchedOrder } from '@/lib/types';
-import { formatISK, formatOrderPrice, formatPercent, displayOrderPrice } from '@/lib/calculations';
-import { cn } from '@/lib/utils';
+import { formatISK, formatOrderPrice, displayOrderPrice, signedPct } from '@/lib/calculations';
+import { cn, groupBy } from '@/lib/utils';
 import { Check, ChevronDown, ChevronRight, Copy, ExternalLink } from 'lucide-react';
 
 const STANDING_STYLE: Record<Standing, { label: string; className: string }> = {
@@ -24,18 +24,6 @@ function loadCollapsed(): Set<string> {
   } catch {
     return new Set();
   }
-}
-
-/** Group `items` by `key`, keeping the order in which keys first appear. */
-function groupBy<T>(items: T[], key: (t: T) => string): [string, T[]][] {
-  const groups = new Map<string, T[]>();
-  for (const item of items) {
-    const k = key(item);
-    const g = groups.get(k) ?? [];
-    g.push(item);
-    groups.set(k, g);
-  }
-  return [...groups.entries()];
 }
 
 interface Summary {
@@ -359,10 +347,6 @@ function OrderTable({ orders, now, copied, onCopy, onOpen }: OrderTableProps) {
       </tbody>
     </table>
   );
-}
-
-function signedPct(v: number): string {
-  return `${v < 0 ? '−' : '+'}${formatPercent(Math.abs(v))}`;
 }
 
 /** "Move to X" when another market beats keeping the order by your margin, else "Keep here". */

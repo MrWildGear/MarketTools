@@ -16,6 +16,8 @@ mod standings;
 mod pip;
 mod analysis;
 mod relocate;
+mod assets;
+mod shiplist;
 mod watch;
 
 use std::path::PathBuf;
@@ -84,6 +86,8 @@ pub fn run() {
             app.manage(services);
             let last_export: commands::SharedExport = Default::default();
             app.manage(last_export.clone());
+            let ship_list_cache: commands::ShipListCache = Default::default();
+            app.manage(ship_list_cache);
 
             // Initialize file watcher
             let app_handle = app.handle().clone();
@@ -162,6 +166,11 @@ pub fn run() {
             commands::load_trade_skills,
             commands::toggle_price_popup,
             commands::analyze_export,
+            commands::build_ship_list,
+            commands::load_ship_list_settings,
+            commands::save_ship_list_settings,
+            commands::location_info,
+            commands::known_locations,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

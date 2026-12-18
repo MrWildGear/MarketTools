@@ -272,7 +272,7 @@ impl Poller {
         let profile = self.current_profile().await;
         let mut markets: Vec<i64> = by_location.keys().copied().collect();
         markets.push(JITA_4_4);
-        markets.extend(routes.iter().flat_map(|r| r.destination_ids.iter().copied()));
+        markets.extend(routes.iter().flat_map(|r| r.end_ids()));
         markets.sort_unstable();
         markets.dedup();
 
@@ -357,7 +357,13 @@ impl Poller {
                     Some(Err(e)) => w.error = Some(format!("{e}")),
                     None => {}
                 }
-                let here_route = crate::shipping::route_for_location(&routes, o.location_id);
+                let here_route = crate::shipping::route_for_location(
+                    &routes,
+                    crate::shipping::Place {
+                        location_id: o.location_id,
+                        system_id: places.get(&o.location_id).map_or(0, |p| p.1),
+                    },
+                );
                 if w.is_buy_order {
                     let c = crate::shipping::compare_with_jita(
                         &crate::shipping::JitaCompareInput {
@@ -379,10 +385,10 @@ impl Poller {
                     } else {
                         w.price
                     };
-                    let held = relocate::HeldOrder {
+                    let held = relocate::Stock {
                         location_id: o.location_id,
                         system_id: places.get(&o.location_id).map_or(0, |p| p.1),
-                        keep_price,
+                        listed_price: Some(keep_price),
                         quantity: w.volume_remain as f64,
                         volume: w.volume,
                         jita_sell: w.jita_sell,

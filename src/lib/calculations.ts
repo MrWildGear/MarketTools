@@ -45,3 +45,8 @@ export function formatOrderPrice(price: number): string {
 export function displayOrderPrice(price: number): string {
   return price.toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 2 });
 }
+
+/** Percent with an explicit sign, e.g. "+4.20%" or "−3.10%". */
+export function signedPct(v: number): string {
+  return `${v < 0 ? '−' : '+'}${formatPercent(Math.abs(v))}`;
+}

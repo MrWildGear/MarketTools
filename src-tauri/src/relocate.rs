@@ -1,15 +1,14 @@
-//! "Should I take this sell order down and sell the stock somewhere else?"
+//! "Sell this stock where it is, or haul it to another market?"
 //!
-//! Compares keeping a sell order where it is with cancelling it, hauling the
-//! stock to another market (Jita, or anywhere else you trade) and listing it
-//! there one tick under the best sell. The broker fee already paid on the
-//! current order is sunk, so keeping it only costs sales tax; listing
-//! elsewhere pays a new broker fee, sales tax and shipping.
+//! Works for stock already on a sell order and for stock sitting in a hangar.
+//! Every other market is priced one tick under its best sell, after a new
+//! broker fee, sales tax and shipping. Keeping stock that is already listed
+//! only costs sales tax (the broker fee is paid); keeping hangar stock means
+//! listing it here, which pays both.
 
-use crate::market_source::JITA_4_4;
 use crate::pricing;
 use crate::profile::Profile;
-use crate::shipping::{self, ShippingRoute};
+use crate::shipping::{self, Place, ShippingRoute};
 use serde::Serialize;
 
 /// Best price from other people at one market.
@@ -23,13 +22,14 @@ pub struct MarketQuote {
     pub best_sell: f64,
 }
 
-/// The sell order being judged.
+/// The stock being judged.
 #[derive(Debug, Clone)]
-pub struct HeldOrder {
+pub struct Stock {
     pub location_id: i64,
     pub system_id: i64,
-    /// Price it would sell at if kept (your price, or the retake price when beaten).
-    pub keep_price: f64,
+    /// Some(price) when it is on a sell order (your price, or the retake price
+    /// when beaten); None when it sits in a hangar.
+    pub listed_price: Option<f64>,
     pub quantity: f64,
     /// Packaged m3 per unit, -1 if unknown.
     pub volume: f64,
@@ -42,6 +42,7 @@ pub struct HeldOrder {
 pub struct MarketOption {
     pub location_id: i64,
     pub location_name: String,
+    pub system_id: i64,
     /// Price you would list at there.
     pub list_price: f64,
     pub ship_per_unit: f64,
@@ -57,45 +58,51 @@ pub struct MarketOption {
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Relocation {
+    /// Price it sells at if kept here, -1 when there is no market here.
     pub keep_price: f64,
-    /// What one unit nets if you keep the order (sales tax only).
+    /// What one unit nets if kept here (0 when there is no market here).
     pub keep_net: f64,
+    /// False when hangar stock has no market where it is.
+    pub keep_available: bool,
     /// Every market that could be priced, best first.
     pub options: Vec<MarketOption>,
     /// The best option, when it beats keeping the order.
     pub best_move: Option<MarketOption>,
 }
 
-/// Route for hauling from `from` to `to`: to Jita uses the route serving
-/// where the stock is; elsewhere uses the route serving the destination.
-fn route_between(routes: &[ShippingRoute], from: i64, to: i64) -> Option<&ShippingRoute> {
-    let serving = if to == JITA_4_4 { from } else { to };
-    shipping::route_for_location(routes, serving).map(|(r, _)| r)
-}
-
 pub fn evaluate(
-    order: &HeldOrder,
+    order: &Stock,
     quotes: &[MarketQuote],
     routes: &[ShippingRoute],
     profile: &Profile,
 ) -> Option<Relocation> {
-    if order.keep_price <= 0.0 || order.volume < 0.0 {
+    if order.volume < 0.0 || order.listed_price.is_some_and(|p| p <= 0.0) {
         return None;
     }
     let qty = order.quantity.max(1.0);
-    let keep_net = order.keep_price * (1.0 - pricing::sales_tax(profile));
     let list_fees = pricing::sell_broker_fee(profile) + pricing::sales_tax(profile);
+    let (keep_price, keep_net) = match order.listed_price {
+        Some(p) => (p, p * (1.0 - pricing::sales_tax(profile))),
+        None => quotes
+            .iter()
+            .find(|q| q.location_id == order.location_id && q.best_sell > 0.0)
+            .and_then(|q| pricing::undercut(q.best_sell))
+            .map_or((-1.0, 0.0), |p| (p, p * (1.0 - list_fees))),
+    };
+    let keep_available = keep_price > 0.0;
 
     let mut options: Vec<MarketOption> = quotes
         .iter()
         .filter(|q| q.location_id != order.location_id && q.best_sell > 0.0)
         .filter_map(|q| {
             let list_price = pricing::undercut(q.best_sell)?;
-            let same_system = q.system_id != 0 && q.system_id == order.system_id;
-            let ship_per_unit = if same_system {
+            let here = Place { location_id: order.location_id, system_id: order.system_id };
+            let there = Place { location_id: q.location_id, system_id: q.system_id };
+            // Only paths a shipping route runs, or free moves inside one system.
+            let ship_per_unit = if here.same_system(there) {
                 0.0
             } else {
-                let r = route_between(routes, order.location_id, q.location_id)?;
+                let r = shipping::route_between(routes, here, there)?;
                 let value = if order.jita_sell > 0.0 { order.jita_sell } else { list_price };
                 let per_unit = order.volume * r.isk_per_m3 + value * r.collateral_pct;
                 (per_unit * qty).max(r.min_fee) / qty
@@ -105,6 +112,7 @@ pub fn evaluate(
             Some(MarketOption {
                 location_id: q.location_id,
                 location_name: q.location_name.clone(),
+                system_id: q.system_id,
                 list_price,
                 ship_per_unit,
                 net_per_unit,
@@ -116,14 +124,22 @@ pub fn evaluate(
         .collect();
     options.sort_by(|a, b| b.net_per_unit.total_cmp(&a.net_per_unit));
     // Only worth the hassle when it beats keeping by the profile's margin.
+    // With no market here any profitable market beats keeping.
     let best_move = options
         .first()
-        .filter(|o| o.gain_per_unit > 0.0 && o.gain_pct >= profile.move_min_gain)
+        .filter(|o| {
+            if keep_available {
+                o.gain_per_unit > 0.0 && o.gain_pct >= profile.move_min_gain
+            } else {
+                o.net_per_unit > 0.0
+            }
+        })
         .cloned();
 
     Some(Relocation {
-        keep_price: order.keep_price,
+        keep_price,
         keep_net,
+        keep_available,
         options,
         best_move,
     })
@@ -132,6 +148,7 @@ pub fn evaluate(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::market_source::JITA_4_4;
 
     const HERE: i64 = 1_000_000_000_001; // a structure
     const OTHER: i64 = 60008494;
@@ -145,23 +162,38 @@ mod tests {
         p
     }
 
+    /// Runs from HERE (system 1) to Jita and to OTHER.
     fn default_route() -> ShippingRoute {
+        let end = |location_id, system_id| crate::shipping::RouteEnd {
+            location_id,
+            name: String::new(),
+            system_id,
+        };
         ShippingRoute {
             name: "JF".into(),
-            destination_ids: vec![],
-            destination_names: vec![],
+            from: vec![end(HERE, 1)],
+            to: vec![end(JITA_4_4, 2), end(OTHER, 3)],
             isk_per_m3: 100.0,
-            collateral_pct: 0.0,
-            min_fee: 0.0,
-            is_default: true,
+            ..Default::default()
         }
     }
 
-    fn held(keep_price: f64) -> HeldOrder {
-        HeldOrder {
+    #[test]
+    fn markets_without_a_route_are_not_options() {
+        // Only Jita is on the route; Amarr (system 4) is not.
+        let mut r = default_route();
+        r.to.truncate(1);
+        let quotes = [quote(JITA_4_4, 2, 12_000.0), quote(OTHER, 4, 15_000.0)];
+        let rel = evaluate(&held(10_000.0), &quotes, &[r], &zero_fees()).unwrap();
+        assert_eq!(rel.options.len(), 1);
+        assert_eq!(rel.options[0].location_id, JITA_4_4);
+    }
+
+    fn held(keep_price: f64) -> Stock {
+        Stock {
             location_id: HERE,
             system_id: 1,
-            keep_price,
+            listed_price: Some(keep_price),
             quantity: 10.0,
             volume: 10.0, // 1,000 ISK per unit to ship
             jita_sell: -1.0,
@@ -228,6 +260,32 @@ mod tests {
         assert!(r.best_move.is_none());
         p.move_min_gain = 4.0;
         assert!(evaluate(&held(10_000.0), &quotes, &[], &p).unwrap().best_move.is_some());
+    }
+
+    #[test]
+    fn hangar_stock_pays_fees_to_list_here() {
+        let mut p = zero_fees();
+        p.sell_custom_broker = 0.02;
+        let mut h = held(0.0);
+        h.listed_price = None;
+        // Here sells at 10,000 (lists at 9,999); same price in the same system elsewhere.
+        let quotes = [quote(HERE, 1, 10_000.0), quote(OTHER, 1, 10_000.0)];
+        let r = evaluate(&h, &quotes, &[], &p).unwrap();
+        assert!(r.keep_available);
+        assert!((r.keep_net - 9_999.0 * 0.98).abs() < 1e-9);
+        // Both pay the same broker fee, so there is nothing to gain.
+        assert!(r.best_move.is_none());
+        assert_eq!(r.options.len(), 1);
+    }
+
+    #[test]
+    fn hangar_with_no_market_moves_to_the_best_market() {
+        let mut h = held(0.0);
+        h.listed_price = None;
+        let quotes = [quote(JITA_4_4, 2, 12_000.0), quote(OTHER, 3, 15_000.0)];
+        let r = evaluate(&h, &quotes, &[default_route()], &zero_fees()).unwrap();
+        assert!(!r.keep_available);
+        assert_eq!(r.best_move.unwrap().location_id, OTHER);
     }
 
     #[test]

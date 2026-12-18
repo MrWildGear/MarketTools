@@ -1,50 +1,123 @@
 //! Hauling routes and "is it worth importing from Jita?" math.
 
+use crate::market_source::JITA_4_4;
 use crate::pricing;
 use crate::profile::Profile;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// Jita's solar system.
+pub const JITA_SYSTEM: i64 = 30000142;
+
+/// A station or structure and the solar system it is in (0 if unknown).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Place {
+    pub location_id: i64,
+    pub system_id: i64,
+}
+
+impl Place {
+    pub const JITA: Place = Place {
+        location_id: JITA_4_4,
+        system_id: JITA_SYSTEM,
+    };
+
+    /// Moving between two places in one system costs nothing.
+    pub fn same_system(self, other: Place) -> bool {
+        self.system_id != 0 && self.system_id == other.system_id
+    }
+}
+
+/// One end of a route: a station or structure, which also stands for every
+/// other station in its system.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RouteEnd {
+    pub location_id: i64,
+    pub name: String,
+    /// 0 when unknown (then only the exact station matches).
+    #[serde(default)]
+    pub system_id: i64,
+}
+
+impl RouteEnd {
+    pub fn jita() -> Self {
+        RouteEnd {
+            location_id: JITA_4_4,
+            name: "Jita IV - Moon 4 - Caldari Navy Assembly Plant".into(),
+            system_id: JITA_SYSTEM,
+        }
+    }
+
+    pub fn covers(&self, p: Place) -> bool {
+        self.location_id == p.location_id || (self.system_id != 0 && self.system_id == p.system_id)
+    }
+}
+
+fn jita_ends() -> Vec<RouteEnd> {
+    vec![RouteEnd::jita()]
+}
+
+/// A hauling service between two ends, priced the same both ways.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ShippingRoute {
     pub name: String,
-    /// Station or structure IDs this route delivers to (from Jita).
+    /// One end (Jita unless changed).
+    #[serde(default = "jita_ends")]
+    pub from: Vec<RouteEnd>,
+    /// The other end.
     #[serde(default)]
-    pub destination_ids: Vec<i64>,
-    /// Display names for `destination_ids`, same order.
-    #[serde(default)]
-    pub destination_names: Vec<String>,
+    pub to: Vec<RouteEnd>,
     pub isk_per_m3: f64,
     /// Collateral fee as a fraction of the Jita value (0.01 = 1%).
     pub collateral_pct: f64,
     /// Minimum fee per contract.
     pub min_fee: f64,
-    /// Used for stations that no route lists as a destination.
+    /// Overview only: the import estimate for stations no route reaches.
     #[serde(default)]
     pub is_default: bool,
+    /// Older files listed destinations (from Jita) here; folded into `to` on load.
+    #[serde(default, skip_serializing)]
+    pub(crate) destination_ids: Vec<i64>,
+    #[serde(default, skip_serializing)]
+    pub(crate) destination_names: Vec<String>,
+}
+
+impl ShippingRoute {
+    /// True when this route runs between `a` and `b`, either way round.
+    pub fn connects(&self, a: Place, b: Place) -> bool {
+        let at = |ends: &[RouteEnd], p: Place| ends.iter().any(|e| e.covers(p));
+        (at(&self.from, a) && at(&self.to, b)) || (at(&self.from, b) && at(&self.to, a))
+    }
+
+    /// Every station or structure named as an end.
+    pub fn end_ids(&self) -> impl Iterator<Item = i64> + '_ {
+        self.from.iter().chain(&self.to).map(|e| e.location_id)
+    }
 }
 
 /// Why a route was picked for a location.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum RouteSource {
-    /// The route lists the location as a destination.
+    /// The route runs between Jita and the location.
     Destination,
-    /// No route lists it; this is the default route.
+    /// No route reaches it; this is the default route (Overview estimate only).
     Default,
     /// Chosen by hand in the UI.
     Manual,
 }
 
-/// The route that lists `location_id` as a destination, else the default route.
-pub fn route_for_location(
-    routes: &[ShippingRoute],
-    location_id: i64,
-) -> Option<(&ShippingRoute, RouteSource)> {
-    routes
-        .iter()
-        .find(|r| r.destination_ids.contains(&location_id))
+/// A route that runs between `a` and `b`, if any.
+pub fn route_between(routes: &[ShippingRoute], a: Place, b: Place) -> Option<&ShippingRoute> {
+    routes.iter().find(|r| r.connects(a, b))
+}
+
+/// For the Overview import estimate: the route between Jita and `here`, else
+/// the default route.
+pub fn route_for_location(routes: &[ShippingRoute], here: Place) -> Option<(&ShippingRoute, RouteSource)> {
+    route_between(routes, Place::JITA, here)
         .map(|r| (r, RouteSource::Destination))
         .or_else(|| {
             routes
@@ -63,7 +136,23 @@ pub fn load_routes(app_data_dir: &Path) -> anyhow::Result<Vec<ShippingRoute>> {
     if !path.exists() {
         return Ok(Vec::new());
     }
-    Ok(serde_json::from_str(&std::fs::read_to_string(path)?)?)
+    let mut routes: Vec<ShippingRoute> = serde_json::from_str(&std::fs::read_to_string(path)?)?;
+    for r in &mut routes {
+        let ids = std::mem::take(&mut r.destination_ids);
+        let names = std::mem::take(&mut r.destination_names);
+        if r.to.is_empty() {
+            r.to = ids
+                .into_iter()
+                .enumerate()
+                .map(|(i, id)| RouteEnd {
+                    location_id: id,
+                    name: names.get(i).cloned().unwrap_or_else(|| format!("Location {id}")),
+                    system_id: 0,
+                })
+                .collect();
+        }
+    }
+    Ok(routes)
 }
 
 pub fn save_routes(app_data_dir: &Path, routes: &[ShippingRoute]) -> anyhow::Result<()> {
@@ -252,15 +341,7 @@ pub fn compare_with_jita(input: &JitaCompareInput, profile: &Profile) -> JitaCom
         order_id: input.order_id,
         ..Default::default()
     };
-    let free = ShippingRoute {
-        name: String::new(),
-        destination_ids: vec![],
-        destination_names: vec![],
-        isk_per_m3: 0.0,
-        collateral_pct: 0.0,
-        min_fee: 0.0,
-        is_default: false,
-    };
+    let free = ShippingRoute::default();
     let route = input.route.as_ref().unwrap_or(&free);
     let volume = input.volume.max(0.0);
     let qty = input.quantity.max(1.0);
@@ -297,13 +378,67 @@ mod tests {
     fn route() -> ShippingRoute {
         ShippingRoute {
             name: "JF".into(),
-            destination_ids: vec![],
-            destination_names: vec![],
             isk_per_m3: 1000.0,
             collateral_pct: 0.01,
-            min_fee: 0.0,
-            is_default: false,
+            ..Default::default()
         }
+    }
+
+    fn end(location_id: i64, system_id: i64) -> RouteEnd {
+        RouteEnd {
+            location_id,
+            name: String::new(),
+            system_id,
+        }
+    }
+
+    #[test]
+    fn routes_run_both_ways_between_their_ends() {
+        let cj = Place { location_id: 1_000_000_000_001, system_id: 30_001_000 };
+        let cj_other = Place { location_id: 1_000_000_000_002, system_id: 30_001_000 };
+        let amarr = Place { location_id: 60008494, system_id: 30002187 };
+        let jita_other = Place { location_id: 60003466, system_id: JITA_SYSTEM };
+        let r = ShippingRoute {
+            from: vec![RouteEnd::jita()],
+            to: vec![end(cj.location_id, cj.system_id)],
+            ..route()
+        };
+        assert!(r.connects(Place::JITA, cj));
+        assert!(r.connects(cj, Place::JITA));
+        // Ends stand for their whole system.
+        assert!(r.connects(jita_other, cj_other));
+        assert!(!r.connects(amarr, cj));
+        assert!(!r.connects(Place::JITA, amarr));
+        // An end with an unknown system matches only its own station.
+        let r = ShippingRoute { to: vec![end(cj.location_id, 0)], ..r };
+        assert!(r.connects(Place::JITA, cj) && !r.connects(Place::JITA, cj_other));
+    }
+
+    #[test]
+    fn default_route_only_for_the_overview_estimate() {
+        let routes = [ShippingRoute { is_default: true, ..route() }];
+        let amarr = Place { location_id: 60008494, system_id: 30002187 };
+        assert!(route_between(&routes, Place::JITA, amarr).is_none());
+        let (_, source) = route_for_location(&routes, amarr).unwrap();
+        assert_eq!(source, RouteSource::Default);
+    }
+
+    #[test]
+    fn old_route_files_load_destinations_as_the_far_end() {
+        let dir = std::env::temp_dir().join(format!("mt_routes_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("shipping_routes.json"),
+            r#"[{"name":"Old","destinationIds":[60008494],"destinationNames":["Amarr"],
+                 "iskPerM3":700.0,"collateralPct":0.01,"minFee":0.0}]"#,
+        )
+        .unwrap();
+        let routes = load_routes(&dir).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+        assert_eq!(routes[0].from, vec![RouteEnd::jita()]);
+        assert_eq!(routes[0].to, vec![RouteEnd { location_id: 60008494, name: "Amarr".into(), system_id: 0 }]);
+        let json = serde_json::to_string(&routes[0]).unwrap();
+        assert!(!json.contains("destinationIds"));
     }
 
     fn zero_fee_profile() -> Profile {

@@ -86,17 +86,25 @@ export interface CalculatedData {
   sellOrderCost: number;
 }
 
+/** A station or structure at one end of a route; it also stands for its whole system. */
+export interface RouteEnd {
+  locationId: number;
+  name: string;
+  /** 0 when unknown (then only the exact station matches). */
+  systemId: number;
+}
+
+/** A hauling service between two ends, priced the same both ways. */
 export interface ShippingRoute {
   name: string;
-  /** Station or structure IDs this route delivers to from Jita. */
-  destinationIds: number[];
-  destinationNames: string[];
+  from: RouteEnd[];
+  to: RouteEnd[];
   iskPerM3: number;
   /** Fraction of the Jita value, e.g. 0.01 = 1%. */
   collateralPct: number;
   /** Minimum fee per contract. */
   minFee: number;
-  /** Used for stations that no route lists as a destination. */
+  /** Overview only: the import estimate for stations no route reaches. */
   isDefault: boolean;
 }
 
@@ -215,6 +223,8 @@ export interface Relocation {
   keepPrice: number;
   /** What one unit nets if you keep the order (sales tax only). */
   keepNet: number;
+  /** False when hangar stock has no market where it is. */
+  keepAvailable: boolean;
   /** Every market that could be priced, best first. */
   options: MarketOption[];
   /** The best option, when it beats keeping by the profile's margin. */
@@ -281,4 +291,82 @@ export interface ExportAnalysis {
   export: ExportCalc | null;
   standings: LocationStandings | null;
   standingsError: string | null;
+}
+
+export interface ShipFilter {
+  search: string;
+  excludedTypeIds: number[];
+  /** Stock locations to include; null means all. */
+  locations: number[] | null;
+  /** Cargo per route in m3; null means no limit. */
+  cargoM3: number | null;
+  /** Only the route to this market; null means every destination. */
+  to: number | null;
+}
+
+/** A valid way to move stock: a route runs between the two, or same system. */
+export interface ShipPath {
+  fromId: number;
+  toId: number;
+  toName: string;
+  items: number;
+}
+
+export interface ShipLine {
+  owner: string;
+  typeId: number;
+  typeName: string;
+  quantity: number;
+  m3: number;
+  /** Per unit if sold where it is; 0 when there is no market there. */
+  keepNet: number;
+  keepAvailable: boolean;
+  listPrice: number;
+  /** Per unit at the destination after fees and shipping. */
+  netThere: number;
+  gainTotal: number;
+  gainPct: number;
+  gainPerM3: number;
+  fits: boolean;
+}
+
+export interface ShipRoute {
+  fromId: number;
+  fromName: string;
+  toId: number;
+  toName: string;
+  lines: ShipLine[];
+  m3: number;
+  items: number;
+  shipCost: number;
+  gainTotal: number;
+}
+
+export interface StockLocation {
+  locationId: number;
+  locationName: string;
+  stacks: number;
+}
+
+export interface ShipList {
+  routes: ShipRoute[];
+  stockLocations: StockLocation[];
+  paths: ShipPath[];
+  checked: number;
+  unpriced: number;
+  warnings: string[];
+  /** Seconds since assets and prices were read. */
+  dataAgeSecs: number;
+}
+
+export interface ExcludedItem {
+  typeId: number;
+  name: string;
+}
+
+export interface ShipListSettings {
+  excluded: ExcludedItem[];
+  locations: number[] | null;
+  cargoM3: number | null;
+  to: number | null;
 }
