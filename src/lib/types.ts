@@ -27,6 +27,8 @@ export interface Profile {
   salesTaxBase: number;
   /** Flag the lowest sell as a dump when it is this fraction under the next (0.2 = 20%). */
   firesaleGap: number;
+  /** Suggest moving a sell order when another market nets this many % more. */
+  moveMinGain: number;
   /** Use EVE standings toward the trading station's owner (needs charId). */
   autoStandings: boolean;
 }
@@ -183,11 +185,40 @@ export interface WatchedOrder {
   /** Price to retake the top spot, -1 if on top or unknown. */
   suggested: number;
   error: string | null;
+  /** Status before the last change, null if it never changed while watched. */
+  previousStanding: Standing | null;
+  /** Unix seconds of the last status change (or when first seen), 0 if unknown. */
+  statusChangedAt: number;
   /** Best Jita 4-4 sell and buy from other people, -1 if none or unknown. */
   jitaSell: number;
   jitaBuy: number;
   /** Packaged volume in m3, -1 if unknown. */
   volume: number;
+  /** Buy orders: against buying in Jita and shipping here. */
+  vsJita: JitaCompare | null;
+  /** Sell orders: keep it here, or move the stock to another market. */
+  relocation: Relocation | null;
+}
+
+export interface MarketOption {
+  locationId: number;
+  locationName: string;
+  listPrice: number;
+  shipPerUnit: number;
+  netPerUnit: number;
+  gainPerUnit: number;
+  gainPct: number;
+  gainTotal: number;
+}
+
+export interface Relocation {
+  keepPrice: number;
+  /** What one unit nets if you keep the order (sales tax only). */
+  keepNet: number;
+  /** Every market that could be priced, best first. */
+  options: MarketOption[];
+  /** The best option, when it beats keeping by the profile's margin. */
+  bestMove: MarketOption | null;
 }
 
 /** An order scored against the Jita option (shipping::compare_with_jita). */

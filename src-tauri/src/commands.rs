@@ -30,6 +30,8 @@ pub struct ProfileDto {
     pub sales_tax_base: f64,
     #[serde(default = "crate::profile::default_firesale_gap")]
     pub firesale_gap: f64,
+    #[serde(default = "crate::profile::default_move_min_gain")]
+    pub move_min_gain: f64,
     #[serde(default)]
     pub auto_standings: bool,
 }
@@ -54,6 +56,7 @@ impl From<Profile> for ProfileDto {
             broker_fee_base: profile.broker_fee_base,
             sales_tax_base: profile.sales_tax_base,
             firesale_gap: profile.firesale_gap,
+            move_min_gain: profile.move_min_gain,
             auto_standings: profile.auto_standings,
         }
     }
@@ -79,6 +82,7 @@ impl From<ProfileDto> for Profile {
             broker_fee_base: dto.broker_fee_base,
             sales_tax_base: dto.sales_tax_base,
             firesale_gap: dto.firesale_gap,
+            move_min_gain: dto.move_min_gain,
             auto_standings: dto.auto_standings,
         }
     }
@@ -276,19 +280,6 @@ pub async fn load_shipping_routes(app: AppHandle) -> Result<Vec<ShippingRoute>, 
 pub async fn save_shipping_routes(app: AppHandle, routes: Vec<ShippingRoute>) -> Result<(), String> {
     let dir = get_app_data_dir(&app)?;
     crate::shipping::save_routes(&dir, &routes).map_err(|e| format!("Failed to save routes: {}", e))
-}
-
-/// Score each of your orders against the Jita alternative (see shipping::compare_with_jita).
-#[tauri::command]
-pub fn compare_orders_with_jita(
-    orders: Vec<crate::shipping::JitaCompareInput>,
-    profile: ProfileDto,
-) -> Vec<crate::shipping::JitaCompare> {
-    let profile: Profile = profile.into();
-    orders
-        .iter()
-        .map(|o| crate::shipping::compare_with_jita(o, &profile))
-        .collect()
 }
 
 /// Name of an NPC station (cached). Structures need a login (not yet supported).

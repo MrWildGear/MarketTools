@@ -15,6 +15,7 @@ mod shipping;
 mod standings;
 mod pip;
 mod analysis;
+mod relocate;
 mod watch;
 
 use std::path::PathBuf;
@@ -148,7 +149,6 @@ pub fn run() {
             commands::save_settings,
             commands::load_shipping_routes,
             commands::save_shipping_routes,
-            commands::compare_orders_with_jita,
             commands::location_name,
             commands::list_characters,
             commands::esi_login,

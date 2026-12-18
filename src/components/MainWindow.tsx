@@ -116,7 +116,7 @@ export function MainWindow({
           </TabsContent>
 
           <TabsContent value="watch" className="m-0 h-[calc(100vh-200px)]">
-            <WatchTab profile={profile} routes={routes} />
+            <WatchTab />
           </TabsContent>
 
           <TabsContent value="alerts" className="m-0 h-[calc(100vh-200px)]">

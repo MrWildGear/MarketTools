@@ -27,10 +27,18 @@ pub struct Profile {
     /// Flag the lowest sell as a dump when it is this fraction under the next.
     #[serde(default = "default_firesale_gap")]
     pub firesale_gap: f64,
+    /// Suggest moving a sell order to another market only when it nets at
+    /// least this many percent more there (after fees and shipping).
+    #[serde(default = "default_move_min_gain")]
+    pub move_min_gain: f64,
     /// Use your EVE standings toward the trading station's owner for the
     /// broker fee (needs `char_id` linked to a logged-in character).
     #[serde(default)]
     pub auto_standings: bool,
+}
+
+pub fn default_move_min_gain() -> f64 {
+    5.0
 }
 
 pub fn default_firesale_gap() -> f64 {
@@ -65,6 +73,7 @@ impl Profile {
             broker_fee_base: default_broker_fee_base(),
             sales_tax_base: default_sales_tax_base(),
             firesale_gap: default_firesale_gap(),
+            move_min_gain: default_move_min_gain(),
             auto_standings: false,
         }
     }

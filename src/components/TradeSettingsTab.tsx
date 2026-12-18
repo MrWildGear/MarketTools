@@ -28,6 +28,7 @@ export function TradeSettingsTab({
       useSellCustomBroker: false,
       sellCustomBroker: 0.01,
       firesaleGap: 0.2,
+      moveMinGain: 5,
     });
   };
 
@@ -54,6 +55,34 @@ export function TradeSettingsTab({
           </div>
           <p className="text-xs text-muted-foreground">
             Orders below the Jita buy price are always flagged. Set 0 to turn off gap detection.
+          </p>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Move Orders</CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-2">
+          <Label htmlFor="move-min-gain">
+            Suggest taking a sell order down and selling elsewhere when it nets more than
+          </Label>
+          <div className="flex items-center gap-2">
+            <Input
+              id="move-min-gain"
+              type="number"
+              min="0"
+              step="1"
+              value={profile.moveMinGain}
+              onChange={(e) => updateField('moveMinGain', parseFloat(e.target.value) || 0)}
+              className="w-20"
+            />
+            <Label>%</Label>
+          </div>
+          <p className="text-xs text-muted-foreground">
+            Compared after broker fee, sales tax and shipping, on the My Orders tab. The broker fee
+            already paid on the current order is not refunded, so keeping it only costs sales tax.
+            Takes effect after you save the profile.
           </p>
         </CardContent>
       </Card>

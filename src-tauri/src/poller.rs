@@ -7,6 +7,7 @@ use crate::contracts::{Contract, ContractEvent, ContractSnapshot};
 use crate::esi::auth::Character;
 use crate::market_source::{MarketServices, JITA_4_4};
 use crate::sales::{trade_message, HistoryOrder, Order, OrderEvent, OrderSnapshot};
+use crate::relocate;
 use crate::watch::{self, Standing, WatchState, WatchedOrder};
 use std::collections::HashSet;
 use tokio::sync::RwLock;
@@ -130,6 +131,18 @@ impl Poller {
         alerts::dispatch(&self.app, &self.dir, &self.http, alert).await;
     }
 
+    /// The profile selected in the app (as last loaded or saved).
+    async fn current_profile(&self) -> crate::profile::Profile {
+        use tauri::Manager;
+        match self
+            .app
+            .try_state::<Arc<RwLock<crate::profile::Profile>>>()
+        {
+            Some(p) => p.read().await.clone(),
+            None => crate::profile::Profile::default("Default".into()),
+        }
+    }
+
     async fn type_name(&self, type_id: i64) -> String {
         self.services
             .universe
@@ -249,24 +262,52 @@ impl Poller {
                 }
             }
         }
-        let mut books = HashMap::new();
-        for (location, types) in &by_location {
-            books.insert(*location, self.services.orders_at(*location, types).await);
-        }
-
-        // Jita prices for every type you trade, to compare against shipping there.
         let mut all_types: Vec<i64> = by_location.values().flatten().copied().collect();
         all_types.sort_unstable();
         all_types.dedup();
-        let jita_book = match books.get(&JITA_4_4) {
-            Some(Ok(b)) if all_types.iter().all(|t| by_location[&JITA_4_4].contains(t)) => {
-                Ok(b.clone())
+
+        // Markets to compare against: Jita, everywhere you have orders, and
+        // every shipping route destination. Each book covers all your types.
+        let routes = crate::shipping::load_routes(&self.dir).unwrap_or_default();
+        let profile = self.current_profile().await;
+        let mut markets: Vec<i64> = by_location.keys().copied().collect();
+        markets.push(JITA_4_4);
+        markets.extend(routes.iter().flat_map(|r| r.destination_ids.iter().copied()));
+        markets.sort_unstable();
+        markets.dedup();
+
+        let mut books = HashMap::new();
+        let mut places = HashMap::new();
+        for m in &markets {
+            let book = self.services.orders_at(*m, &all_types).await;
+            if let Err(e) = &book {
+                if !by_location.contains_key(m) {
+                    eprintln!("Watch list: no prices at {m}: {e}");
+                }
             }
-            _ => self.services.orders_at(JITA_4_4, &all_types).await,
-        };
-        if let Err(e) = &jita_book {
-            eprintln!("Watch list: Jita prices unavailable: {e}");
+            books.insert(*m, book);
+            let (name, system) = match self.services.location(*m).await {
+                Ok(s) => (s.name, s.system_id),
+                Err(_) => (format!("Location {m}"), 0),
+            };
+            places.insert(*m, (name, system));
         }
+        let quotes_for = |type_id: i64| -> Vec<relocate::MarketQuote> {
+            markets
+                .iter()
+                .filter_map(|m| {
+                    let book = books.get(m)?.as_ref().ok()?;
+                    let (name, system) = places.get(m)?;
+                    Some(relocate::MarketQuote {
+                        location_id: *m,
+                        location_name: name.clone(),
+                        system_id: *system,
+                        best_sell: watch::best_prices(book, type_id, &mine).0,
+                    })
+                })
+                .collect()
+        };
+
         let mut volumes = HashMap::new();
         for t in &all_types {
             if let Ok(info) = self.services.universe.type_info(&self.services.esi, *t).await {
@@ -294,11 +335,15 @@ impl Poller {
                     standing: Standing::Unknown,
                     suggested: -1.0,
                     error: None,
+                    previous_standing: None,
+                    status_changed_at: 0,
                     jita_sell: -1.0,
                     jita_buy: -1.0,
+                    vs_jita: None,
+                    relocation: None,
                     volume: volumes.get(&o.type_id).copied().unwrap_or(-1.0),
                 };
-                if let Ok(jb) = &jita_book {
+                if let Some(Ok(jb)) = books.get(&JITA_4_4) {
                     (w.jita_sell, w.jita_buy) = watch::best_prices(jb, o.type_id, &mine);
                 }
                 match books.get(&o.location_id) {
@@ -312,6 +357,38 @@ impl Poller {
                     Some(Err(e)) => w.error = Some(format!("{e}")),
                     None => {}
                 }
+                let here_route = crate::shipping::route_for_location(&routes, o.location_id);
+                if w.is_buy_order {
+                    let c = crate::shipping::compare_with_jita(
+                        &crate::shipping::JitaCompareInput {
+                            order_id: w.order_id,
+                            is_buy_order: true,
+                            price: w.price,
+                            jita_sell: w.jita_sell,
+                            jita_buy: w.jita_buy,
+                            volume: w.volume,
+                            quantity: w.volume_remain as f64,
+                            route: here_route.map(|(r, _)| r.clone()),
+                        },
+                        &profile,
+                    );
+                    w.vs_jita = (c.valid && o.location_id != JITA_4_4).then_some(c);
+                } else {
+                    let keep_price = if w.standing == Standing::Beaten && w.suggested > 0.0 {
+                        w.suggested
+                    } else {
+                        w.price
+                    };
+                    let held = relocate::HeldOrder {
+                        location_id: o.location_id,
+                        system_id: places.get(&o.location_id).map_or(0, |p| p.1),
+                        keep_price,
+                        quantity: w.volume_remain as f64,
+                        volume: w.volume,
+                        jita_sell: w.jita_sell,
+                    };
+                    w.relocation = relocate::evaluate(&held, &quotes_for(o.type_id), &routes, &profile);
+                }
                 list.push(w);
             }
         }
@@ -323,14 +400,19 @@ impl Poller {
 
         let path = state_path(&self.dir, "watch.json");
         let mut state: WatchState = load_state(&path);
+        state.track_status(&mut list, now());
         let fresh: Vec<WatchedOrder> = state.newly_beaten(&list).into_iter().cloned().collect();
         save_state(&path, &state);
 
         eprintln!(
-            "Watch list: {} orders, {} beaten, {} without market data",
+            "Watch list: {} orders, {} beaten, {} without market data, {} sells with move advice ({} worth moving)",
             list.len(),
             list.iter().filter(|w| w.standing == Standing::Beaten).count(),
-            list.iter().filter(|w| w.error.is_some()).count()
+            list.iter().filter(|w| w.error.is_some()).count(),
+            list.iter().filter(|w| w.relocation.is_some()).count(),
+            list.iter()
+                .filter(|w| w.relocation.as_ref().is_some_and(|r| r.best_move.is_some()))
+                .count()
         );
         for w in list.iter().filter(|w| w.error.is_some()) {
             eprintln!("  {} @ {}: {}", w.type_name, w.location_name, w.error.as_deref().unwrap_or(""));

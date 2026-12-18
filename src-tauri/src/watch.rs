@@ -40,11 +40,19 @@ pub struct WatchedOrder {
     /// Price to retake the top spot, -1 if already on top or unknown.
     pub suggested: f64,
     pub error: Option<String>,
+    /// Status before the last change, None if it never changed while watched.
+    pub previous_standing: Option<Standing>,
+    /// Unix seconds of the last status change (or when first seen), 0 if unknown.
+    pub status_changed_at: u64,
     /// Best Jita 4-4 sell and buy from other people, -1 if none or unknown.
     pub jita_sell: f64,
     pub jita_buy: f64,
     /// Packaged volume in m3, -1 if unknown.
     pub volume: f64,
+    /// Buy orders: against buying in Jita and shipping here.
+    pub vs_jita: Option<crate::shipping::JitaCompare>,
+    /// Sell orders: keep it here, or move the stock to another market.
+    pub relocation: Option<crate::relocate::Relocation>,
 }
 
 /// Best (lowest) sell and (highest) buy for `type_id` in `book`, skipping
@@ -111,9 +119,50 @@ pub fn evaluate(order: &Order, book: &[EsiOrder], mine: &HashSet<i64>) -> (f64, 
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct WatchState {
     beaten: HashMap<i64, f64>,
+    /// Last known status of each order, for "recently changed".
+    #[serde(default)]
+    status: HashMap<i64, StatusMark>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+struct StatusMark {
+    standing: Standing,
+    previous: Option<Standing>,
+    changed_at: u64,
 }
 
 impl WatchState {
+    /// Fill each order's previous status and when it last changed. "Unknown"
+    /// (no book this time) is not a change. Orders seen for the first time
+    /// count as changed now, except on the very first check.
+    pub fn track_status(&mut self, list: &mut [WatchedOrder], now: u64) {
+        let first_check = self.status.is_empty();
+        let mut next = HashMap::new();
+        for w in list.iter_mut() {
+            let mark = match self.status.get(&w.order_id) {
+                None => StatusMark {
+                    standing: w.standing,
+                    previous: None,
+                    changed_at: if first_check { 0 } else { now },
+                },
+                Some(m) if w.standing == Standing::Unknown || m.standing == w.standing => *m,
+                Some(m) if m.standing == Standing::Unknown => StatusMark {
+                    standing: w.standing,
+                    ..*m
+                },
+                Some(m) => StatusMark {
+                    standing: w.standing,
+                    previous: Some(m.standing),
+                    changed_at: now,
+                },
+            };
+            w.previous_standing = mark.previous;
+            w.status_changed_at = mark.changed_at;
+            next.insert(w.order_id, mark);
+        }
+        self.status = next;
+    }
+
     /// Orders that newly became beaten since the last check.
     pub fn newly_beaten<'a>(&mut self, list: &'a [WatchedOrder]) -> Vec<&'a WatchedOrder> {
         let mut out = Vec::new();
@@ -184,10 +233,43 @@ mod tests {
             standing,
             suggested: -1.0,
             error: None,
+            previous_standing: None,
+            status_changed_at: 0,
             jita_sell: -1.0,
             jita_buy: -1.0,
             volume: -1.0,
+            vs_jita: None,
+            relocation: None,
         }
+    }
+
+    #[test]
+    fn status_changes_are_tracked() {
+        let mut state = WatchState::default();
+        let mut list = vec![watched(1, Standing::Top)];
+        state.track_status(&mut list, 100);
+        // First check ever: nothing counts as a change.
+        assert_eq!((list[0].previous_standing, list[0].status_changed_at), (None, 0));
+
+        let mut list = vec![watched(1, Standing::Beaten), watched(2, Standing::Top)];
+        state.track_status(&mut list, 200);
+        assert_eq!(list[0].previous_standing, Some(Standing::Top));
+        assert_eq!(list[0].status_changed_at, 200);
+        // A new order counts as changed when first seen.
+        assert_eq!((list[1].previous_standing, list[1].status_changed_at), (None, 200));
+
+        // No book this time: keep the last change.
+        let mut list = vec![watched(1, Standing::Unknown)];
+        state.track_status(&mut list, 300);
+        assert_eq!(list[0].status_changed_at, 200);
+        // Same status as before the gap: still no new change.
+        let mut list = vec![watched(1, Standing::Beaten)];
+        state.track_status(&mut list, 400);
+        assert_eq!((list[0].previous_standing, list[0].status_changed_at), (Some(Standing::Top), 200));
+
+        let mut list = vec![watched(1, Standing::Top)];
+        state.track_status(&mut list, 500);
+        assert_eq!((list[0].previous_standing, list[0].status_changed_at), (Some(Standing::Beaten), 500));
     }
 
     #[test]

@@ -4,11 +4,10 @@ import { listen } from '@tauri-apps/api/event';
 import { writeText } from '@tauri-apps/plugin-clipboard-manager';
 import { Card, CardContent, CardHeader, CardTitle } from './ui/card';
 import { Button } from './ui/button';
-import { JitaCompare, Profile, ShippingRoute, WatchedOrder, Standing } from '@/lib/types';
-import { routeForLocation } from '@/lib/useShippingRoutes';
+import { JitaCompare, Relocation, Standing, WatchedOrder } from '@/lib/types';
 import { formatISK, formatOrderPrice, formatPercent, displayOrderPrice } from '@/lib/calculations';
 import { cn } from '@/lib/utils';
-import { Check, Copy, ExternalLink } from 'lucide-react';
+import { Check, ChevronDown, ChevronRight, Copy, ExternalLink } from 'lucide-react';
 
 const STANDING_STYLE: Record<Standing, { label: string; className: string }> = {
   top: { label: 'Top', className: 'bg-green-600/15 text-green-600 dark:text-green-400' },
@@ -17,18 +16,71 @@ const STANDING_STYLE: Record<Standing, { label: string; className: string }> = {
   unknown: { label: '?', className: 'bg-muted text-muted-foreground' },
 };
 
-const JITA_STATION_ID = 60003760;
+const COLLAPSED_KEY = 'myOrders.collapsed';
 
-interface WatchTabProps {
-  profile: Profile;
-  routes: ShippingRoute[];
+function loadCollapsed(): Set<string> {
+  try {
+    return new Set(JSON.parse(localStorage.getItem(COLLAPSED_KEY) ?? '[]'));
+  } catch {
+    return new Set();
+  }
 }
 
-export function WatchTab({ profile, routes }: WatchTabProps) {
+/** Group `items` by `key`, keeping the order in which keys first appear. */
+function groupBy<T>(items: T[], key: (t: T) => string): [string, T[]][] {
+  const groups = new Map<string, T[]>();
+  for (const item of items) {
+    const k = key(item);
+    const g = groups.get(k) ?? [];
+    g.push(item);
+    groups.set(k, g);
+  }
+  return [...groups.entries()];
+}
+
+interface Summary {
+  sells: number;
+  buys: number;
+  sellValue: number;
+  buyValue: number;
+  beaten: number;
+  moves: number;
+}
+
+function summarize(orders: WatchedOrder[]): Summary {
+  const s: Summary = { sells: 0, buys: 0, sellValue: 0, buyValue: 0, beaten: 0, moves: 0 };
+  for (const w of orders) {
+    const value = w.price * w.volumeRemain;
+    if (w.isBuyOrder) {
+      s.buys++;
+      s.buyValue += value;
+    } else {
+      s.sells++;
+      s.sellValue += value;
+    }
+    if (w.standing === 'beaten') s.beaten++;
+    if (w.relocation?.bestMove) s.moves++;
+  }
+  return s;
+}
+
+function SummaryText({ s }: { s: Summary }) {
+  return (
+    <span className="text-xs font-normal text-muted-foreground">
+      {s.sells} selling ({formatISK(s.sellValue)}) · {s.buys} buying ({formatISK(s.buyValue)})
+      {s.beaten > 0 && <span className="text-red-600 dark:text-red-400"> · {s.beaten} beaten</span>}
+      {s.moves > 0 && (
+        <span className="text-green-600 dark:text-green-400"> · {s.moves} worth moving</span>
+      )}
+    </span>
+  );
+}
+
+export function WatchTab() {
   const [list, setList] = useState<WatchedOrder[] | null>(null);
-  const [vsJita, setVsJita] = useState<Map<number, JitaCompare>>(new Map());
   const [copied, setCopied] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [collapsed, setCollapsed] = useState<Set<string>>(loadCollapsed);
 
   useEffect(() => {
     invoke<WatchedOrder[]>('get_watch_list').then(setList).catch(console.error);
@@ -38,29 +90,17 @@ export function WatchTab({ profile, routes }: WatchTabProps) {
     };
   }, []);
 
-  // Score every order against the Jita option whenever the list or settings change.
-  useEffect(() => {
-    if (!list || list.length === 0) return;
-    let cancelled = false;
-    const orders = list
-      .filter((w) => w.locationId !== JITA_STATION_ID)
-      .map((w) => ({
-        orderId: w.orderId,
-        isBuyOrder: w.isBuyOrder,
-        price: w.price,
-        jitaSell: w.jitaSell,
-        jitaBuy: w.jitaBuy,
-        volume: w.volume,
-        quantity: Math.max(1, w.volumeRemain),
-        route: routeForLocation(routes, w.locationId) ?? null,
-      }));
-    invoke<JitaCompare[]>('compare_orders_with_jita', { orders, profile })
-      .then((r) => !cancelled && setVsJita(new Map(r.map((c) => [c.orderId, c]))))
-      .catch(console.error);
-    return () => {
-      cancelled = true;
-    };
-  }, [list, routes, profile]);
+  const saveCollapsed = (next: Set<string>) => {
+    setCollapsed(next);
+    localStorage.setItem(COLLAPSED_KEY, JSON.stringify([...next]));
+  };
+
+  const toggle = (key: string) => {
+    const next = new Set(collapsed);
+    if (next.has(key)) next.delete(key);
+    else next.add(key);
+    saveCollapsed(next);
+  };
 
   const copy = async (w: WatchedOrder) => {
     await writeText(formatOrderPrice(w.suggested));
@@ -77,20 +117,42 @@ export function WatchTab({ profile, routes }: WatchTabProps) {
     }
   };
 
-  const beaten = list?.filter((w) => w.standing === 'beaten').length ?? 0;
+  const now = Math.floor(Date.now() / 1000);
+  const all = list ?? [];
+  const total = summarize(all);
+  const changedLastHour = all.filter(
+    (w) => w.statusChangedAt > 0 && now - w.statusChangedAt < 3600
+  ).length;
+  const characters = groupBy(all, (w) => w.characterName);
+  const groupKeys = characters.flatMap(([c, orders]) => [
+    `c:${c}`,
+    ...groupBy(orders, (w) => String(w.locationId)).map(([l]) => `l:${c}:${l}`),
+  ]);
 
   return (
     <div className="flex flex-col gap-4 p-6">
       <Card>
-        <CardHeader>
+        <CardHeader className="flex flex-row items-center justify-between space-y-0">
           <CardTitle>
             Your Orders
-            {list && list.length > 0 && (
+            {all.length > 0 && (
               <span className="ml-2 text-sm font-normal text-muted-foreground">
-                {list.length} open, {beaten} beaten
+                {all.length} open, {total.beaten} beaten
+                {changedLastHour > 0 && `, ${changedLastHour} changed in the last hour`}
+                {total.moves > 0 && `, ${total.moves} worth moving`}
               </span>
             )}
           </CardTitle>
+          {all.length > 0 && (
+            <div className="flex gap-1">
+              <Button variant="ghost" size="sm" onClick={() => saveCollapsed(new Set())}>
+                Expand all
+              </Button>
+              <Button variant="ghost" size="sm" onClick={() => saveCollapsed(new Set(groupKeys))}>
+                Collapse all
+              </Button>
+            </div>
+          )}
         </CardHeader>
         <CardContent>
           {error && <p className="mb-2 text-sm text-red-600">{error}</p>}
@@ -101,88 +163,60 @@ export function WatchTab({ profile, routes }: WatchTabProps) {
                 : 'No open orders yet, or the first check has not finished. Log in on the Account tab; this updates every minute.'}
             </p>
           ) : (
-            <table className="w-full text-sm">
-              <thead className="text-left text-xs text-muted-foreground">
-                <tr>
-                  <th className="pb-2">Item</th>
-                  <th className="pb-2 text-right">Yours</th>
-                  <th className="pb-2 text-right">Best other</th>
-                  <th className="pb-2 text-center">Status</th>
-                  <th className="pb-2 text-right">Retake at</th>
-                  <th />
-                </tr>
-              </thead>
-              <tbody className="divide-y">
-                {list.map((w) => {
-                  const style = STANDING_STYLE[w.standing];
-                  return (
-                    <tr key={w.orderId} className="align-top">
-                      <td className="py-2">
-                        <div className="font-medium">
-                          <span
-                            className={cn(
-                              'mr-1 rounded px-1 text-xs',
-                              w.isBuyOrder ? 'bg-blue-600/15 text-blue-600' : 'bg-muted'
-                            )}
-                          >
-                            {w.isBuyOrder ? 'BUY' : 'SELL'}
-                          </span>
-                          {w.typeName}
-                        </div>
-                        <div className="text-xs text-muted-foreground">
-                          {w.volumeRemain}/{w.volumeTotal} · {w.locationName} · {w.characterName}
-                        </div>
-                        {w.error && <div className="text-xs text-red-600">{w.error}</div>}
-                      </td>
-                      <td className="py-2 text-right">{formatISK(w.price)}</td>
-                      <td className="py-2 text-right">
-                        {w.bestCompetitor >= 0 ? formatISK(w.bestCompetitor) : '—'}
-                      </td>
-                      <td className="py-2 text-center">
-                        <span className={cn('rounded px-2 py-0.5 text-xs font-semibold', style.className)}>
-                          {style.label}
-                        </span>
-                        <JitaBadge order={w} compare={vsJita.get(w.orderId)} />
-                      </td>
-                      <td className="py-2 text-right">
-                        {w.suggested > 0 && (
-                          <button
-                            className="inline-flex items-center gap-1 font-mono hover:opacity-80"
-                            onClick={() => copy(w)}
-                            title="Copy price"
-                          >
-                            {displayOrderPrice(w.suggested)}
-                            {copied === w.orderId ? (
-                              <Check className="h-3 w-3 text-green-600" />
-                            ) : (
-                              <Copy className="h-3 w-3" />
-                            )}
-                          </button>
-                        )}
-                      </td>
-                      <td className="py-2 pl-2 text-right">
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          className="h-7 w-7 p-0"
-                          title="Open market in game"
-                          onClick={() => openInGame(w.typeId, w.characterName)}
-                        >
-                          <ExternalLink className="h-4 w-4" />
-                        </Button>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+            <div className="space-y-4">
+              {characters.map(([character, orders]) => {
+                const cKey = `c:${character}`;
+                const open = !collapsed.has(cKey);
+                return (
+                  <div key={character} className="rounded-md border">
+                    <GroupHeader
+                      open={open}
+                      onToggle={() => toggle(cKey)}
+                      title={character}
+                      summary={summarize(orders)}
+                      className="bg-muted/40 px-3 py-2 font-semibold"
+                    />
+                    {open && (
+                      <div className="space-y-2 px-3 pb-3">
+                        {groupBy(orders, (w) => String(w.locationId)).map(([location, here]) => {
+                          const lKey = `l:${character}:${location}`;
+                          const lOpen = !collapsed.has(lKey);
+                          return (
+                            <div key={location}>
+                              <GroupHeader
+                                open={lOpen}
+                                onToggle={() => toggle(lKey)}
+                                title={here[0].locationName}
+                                summary={summarize(here)}
+                                className="border-b py-1.5 text-sm font-medium"
+                              />
+                              {lOpen && (
+                                <OrderTable
+                                  orders={here}
+                                  now={now}
+                                  copied={copied}
+                                  onCopy={copy}
+                                  onOpen={openInGame}
+                                />
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
           )}
           <p className="mt-3 text-xs text-muted-foreground">
             Market books refresh about every 5 minutes. Orders on your other logged-in characters are
-            not counted as competition. Buy orders are compared at the same station only. "vs Jita"
-            is green when your order beats the Jita option: for a sell, shipping the stock to Jita
-            and listing it there; for a buy, buying in Jita and shipping it here. It includes fees
-            and, where a Shipping route serves the station, shipping.
+            not counted as competition. Rows changed in the last 15 minutes are highlighted. Advice for
+            a sell order compares keeping it with taking it down and selling one tick under the best
+            sell at Jita or another market you trade in, after broker fee, sales tax and shipping (the
+            current order's broker fee is already paid). Hover over the advice to see every market.
+            The margin that counts as worth moving is in Trade Settings. Buy orders are compared with
+            buying in Jita and shipping the items here.
           </p>
         </CardContent>
       </Card>
@@ -190,27 +224,201 @@ export function WatchTab({ profile, routes }: WatchTabProps) {
   );
 }
 
-/** Green when the order beats the Jita option, red when Jita would be better. */
-function JitaBadge({ order, compare }: { order: WatchedOrder; compare?: JitaCompare }) {
-  if (order.locationId === JITA_STATION_ID || !compare?.valid) return null;
+interface GroupHeaderProps {
+  open: boolean;
+  onToggle: () => void;
+  title: string;
+  summary: Summary;
+  className?: string;
+}
+
+function GroupHeader({ open, onToggle, title, summary, className }: GroupHeaderProps) {
+  const Chevron = open ? ChevronDown : ChevronRight;
+  return (
+    <button
+      className={cn('flex w-full flex-wrap items-center gap-x-3 text-left', className)}
+      onClick={onToggle}
+    >
+      <span className="flex items-center gap-1">
+        <Chevron className="h-4 w-4" />
+        {title}
+      </span>
+      <SummaryText s={summary} />
+    </button>
+  );
+}
+
+function timeAgo(seconds: number): string {
+  if (seconds < 60) return 'just now';
+  if (seconds < 3600) return `${Math.floor(seconds / 60)} min ago`;
+  if (seconds < 86400) return `${Math.floor(seconds / 3600)} h ago`;
+  return `${Math.floor(seconds / 86400)} d ago`;
+}
+
+interface OrderTableProps {
+  orders: WatchedOrder[];
+  now: number;
+  copied: number | null;
+  onCopy: (w: WatchedOrder) => void;
+  onOpen: (typeId: number, characterName: string) => void;
+}
+
+function OrderTable({ orders, now, copied, onCopy, onOpen }: OrderTableProps) {
+  return (
+    <table className="w-full text-sm">
+      <thead className="text-left text-xs text-muted-foreground">
+        <tr>
+          <th className="py-2">Item</th>
+          <th className="py-2 text-right">Yours</th>
+          <th className="py-2 text-right">Best other</th>
+          <th className="py-2 text-center">Status</th>
+          <th className="py-2 text-right">Retake at</th>
+          <th className="py-2 pl-3">Advice</th>
+          <th />
+        </tr>
+      </thead>
+      <tbody className="divide-y">
+        {orders.map((w) => {
+          const style = STANDING_STYLE[w.standing];
+          const sinceChange = w.statusChangedAt > 0 ? now - w.statusChangedAt : -1;
+          const fresh = sinceChange >= 0 && sinceChange < 15 * 60;
+          return (
+            <tr key={w.orderId} className={cn('align-top', fresh && 'bg-yellow-500/10')}>
+              <td className="py-2 pl-1">
+                <div className="font-medium">
+                  <span
+                    className={cn(
+                      'mr-1 rounded px-1 text-xs',
+                      w.isBuyOrder ? 'bg-blue-600/15 text-blue-600' : 'bg-muted'
+                    )}
+                  >
+                    {w.isBuyOrder ? 'BUY' : 'SELL'}
+                  </span>
+                  {w.typeName}
+                </div>
+                <div className="text-xs text-muted-foreground">
+                  {w.volumeRemain}/{w.volumeTotal}
+                </div>
+                {w.error && <div className="text-xs text-red-600">{w.error}</div>}
+              </td>
+              <td className="py-2 text-right">{formatISK(w.price)}</td>
+              <td className="py-2 text-right">
+                {w.bestCompetitor >= 0 ? formatISK(w.bestCompetitor) : '—'}
+              </td>
+              <td className="py-2 text-center">
+                <span className={cn('rounded px-2 py-0.5 text-xs font-semibold', style.className)}>
+                  {style.label}
+                </span>
+                {sinceChange >= 0 && sinceChange < 86400 && (
+                  <div
+                    className={cn('mt-1 text-xs', fresh ? 'font-medium' : 'text-muted-foreground')}
+                    title={new Date(w.statusChangedAt * 1000).toLocaleString()}
+                  >
+                    {w.previousStanding ? `was ${STANDING_STYLE[w.previousStanding].label}` : 'new'} ·{' '}
+                    {timeAgo(sinceChange)}
+                  </div>
+                )}
+              </td>
+              <td className="py-2 text-right">
+                {w.suggested > 0 && (
+                  <button
+                    className="inline-flex items-center gap-1 font-mono hover:opacity-80"
+                    onClick={() => onCopy(w)}
+                    title="Copy price"
+                  >
+                    {displayOrderPrice(w.suggested)}
+                    {copied === w.orderId ? (
+                      <Check className="h-3 w-3 text-green-600" />
+                    ) : (
+                      <Copy className="h-3 w-3" />
+                    )}
+                  </button>
+                )}
+              </td>
+              <td className="py-2 pl-3">
+                {w.isBuyOrder ? (
+                  <BuyAdvice compare={w.vsJita} />
+                ) : (
+                  <SellAdvice relocation={w.relocation} />
+                )}
+              </td>
+              <td className="py-2 pl-2 text-right">
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="h-7 w-7 p-0"
+                  title="Open market in game"
+                  onClick={() => onOpen(w.typeId, w.characterName)}
+                >
+                  <ExternalLink className="h-4 w-4" />
+                </Button>
+              </td>
+            </tr>
+          );
+        })}
+      </tbody>
+    </table>
+  );
+}
+
+function signedPct(v: number): string {
+  return `${v < 0 ? '−' : '+'}${formatPercent(Math.abs(v))}`;
+}
+
+/** "Move to X" when another market beats keeping the order by your margin, else "Keep here". */
+function SellAdvice({ relocation }: { relocation: Relocation | null }) {
+  if (!relocation) {
+    return <span className="text-xs text-muted-foreground">—</span>;
+  }
+  const details = [
+    `Keep: nets ${formatISK(relocation.keepNet)} per unit after sales tax`,
+    ...relocation.options.map(
+      (o) =>
+        `${o.locationName}: list at ${formatISK(o.listPrice)}, ship ${formatISK(o.shipPerUnit)}, nets ${formatISK(o.netPerUnit)} (${signedPct(o.gainPct)})`
+    ),
+  ].join('\n');
+
+  const move = relocation.bestMove;
+  if (move) {
+    return (
+      <div className="text-xs" title={details}>
+        <div className="font-semibold text-green-600 dark:text-green-400">
+          Move to {move.locationName}
+        </div>
+        <div className="text-muted-foreground">
+          {signedPct(move.gainPct)} · {formatISK(move.gainTotal)} more
+        </div>
+      </div>
+    );
+  }
+  const best = relocation.options[0];
+  return (
+    <div className="text-xs" title={details}>
+      <div className="font-medium">Keep here</div>
+      {best && (
+        <div className="text-muted-foreground">
+          {best.locationName} {signedPct(best.gainPct)}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Green when the buy order beats buying in Jita and shipping it here. */
+function BuyAdvice({ compare }: { compare: JitaCompare | null }) {
+  if (!compare?.valid) {
+    return <span className="text-xs text-muted-foreground">—</span>;
+  }
   const better = compare.pct >= 0;
-  const what = order.isBuyOrder
-    ? better
-      ? 'Cheaper than buying in Jita and shipping it here'
-      : 'Dearer than buying in Jita and shipping it here'
-    : better
-      ? 'Nets more than shipping it to Jita and selling there'
-      : 'Nets less than shipping it to Jita and selling there';
   return (
     <div
       className={cn(
-        'mt-1 text-xs font-medium',
+        'text-xs font-medium',
         better ? 'text-green-600 dark:text-green-400' : 'text-red-600 dark:text-red-400'
       )}
-      title={`${what}${compare.shipped ? '' : ' (no shipping route for this station, so shipping is not counted)'}`}
+      title={`${better ? 'Cheaper' : 'Dearer'} than buying in Jita and shipping it here${compare.shipped ? '' : ' (no shipping route for this station, so shipping is not counted)'}`}
     >
-      {better ? '+' : '−'}
-      {formatPercent(Math.abs(compare.pct))} vs Jita
+      {signedPct(compare.pct)} vs Jita import
       {!compare.shipped && '*'}
     </div>
   );
