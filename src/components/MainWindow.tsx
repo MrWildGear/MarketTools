@@ -7,6 +7,7 @@ import { RangeSettingsTab } from './RangeSettingsTab';
 import { ShippingTab } from './ShippingTab';
 import { AccountTab } from './AccountTab';
 import { AlertsTab } from './AlertsTab';
+import { WatchTab } from './WatchTab';
 import { useAlerts } from '@/lib/useAlerts';
 import { useShippingRoutes } from '@/lib/useShippingRoutes';
 import { ProfileSelector } from './ProfileSelector';
@@ -69,6 +70,7 @@ export function MainWindow({
           <div className="border-b px-4">
             <TabsList>
               <TabsTrigger value="overview">Overview</TabsTrigger>
+              <TabsTrigger value="watch">My Orders</TabsTrigger>
               <TabsTrigger value="character">Character Settings</TabsTrigger>
               <TabsTrigger value="trade">Trade Settings</TabsTrigger>
               <TabsTrigger value="range">Range Settings</TabsTrigger>
@@ -102,6 +104,10 @@ export function MainWindow({
               profile={profile}
               onProfileUpdate={onProfileUpdate}
             />
+          </TabsContent>
+
+          <TabsContent value="watch" className="m-0 h-[calc(100vh-200px)]">
+            <WatchTab />
           </TabsContent>
 
           <TabsContent value="alerts" className="m-0 h-[calc(100vh-200px)]">

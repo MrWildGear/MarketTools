@@ -140,6 +140,25 @@ impl EsiClient {
         }
         Ok(out)
     }
+
+    /// POST with no body to an authed route (e.g. the in-game UI routes).
+    pub async fn post_empty(&self, path: &str, token: &str) -> Result<()> {
+        let sep = if path.contains('?') { '&' } else { '?' };
+        let url = format!("{BASE_URL}{path}{sep}datasource=tranquility");
+        let resp = self
+            .http
+            .post(&url)
+            .bearer_auth(token)
+            .header(header::CONTENT_LENGTH, "0")
+            .send()
+            .await?;
+        let status = resp.status();
+        if !status.is_success() {
+            let body = resp.text().await.unwrap_or_default();
+            return Err(anyhow!("ESI {status} for {path}: {body}"));
+        }
+        Ok(())
+    }
 }
 
 fn header_i64(headers: &header::HeaderMap, name: &str) -> Option<i64> {

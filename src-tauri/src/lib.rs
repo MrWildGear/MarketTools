@@ -12,6 +12,7 @@ mod sales;
 mod profile;
 mod settings;
 mod shipping;
+mod watch;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -23,6 +24,11 @@ use crate::profile::Profile;
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        // Must be first: a second launch focuses this window instead of
+        // starting another poller (which would double every alert).
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            show_main_window(app);
+        }))
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
@@ -30,7 +36,13 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .setup(|app| {
             // Get default log directory
-            let log_dir = get_default_log_dir();
+            let app_data_dir = app.path().app_data_dir().expect("Failed to get app data directory");
+            let log_dir = AppSettings::load(&app_data_dir)
+                .ok()
+                .and_then(|s| s.log_dir)
+                .map(PathBuf::from)
+                .unwrap_or_else(get_default_log_dir);
+            let watcher_restart = Arc::new(tokio::sync::Notify::new());
             let log_dir_arc = Arc::new(RwLock::new(log_dir.clone()));
 
             // Initialize current profile state with default profile
@@ -56,7 +68,14 @@ pub fn run() {
                 auth: esi::auth::Auth::load(&profiles_dir, reqwest::Client::new()),
             });
             // Order and contract alerts
-            let poller = poller::Poller::new(app.handle().clone(), services.clone(), profiles_dir.clone());
+            let watch_list: poller::WatchList = Default::default();
+            app.manage(watch_list.clone());
+            let poller = poller::Poller::new(
+                app.handle().clone(),
+                services.clone(),
+                profiles_dir.clone(),
+                watch_list,
+            );
             tauri::async_runtime::spawn(poller.run());
             app.manage(services);
 
@@ -64,9 +83,17 @@ pub fn run() {
             let app_handle = app.handle().clone();
             let log_dir_for_watcher = log_dir_arc.clone();
             let profile_for_watcher = current_profile_arc.clone();
+            let restart_for_watcher = watcher_restart.clone();
             tauri::async_runtime::spawn(async move {
-                file_watcher::watch_market_logs(app_handle, log_dir_for_watcher, profile_for_watcher).await;
+                file_watcher::watch_market_logs(
+                    app_handle,
+                    log_dir_for_watcher,
+                    profile_for_watcher,
+                    restart_for_watcher,
+                )
+                .await;
             });
+            app.manage(watcher_restart);
 
             app.manage(log_dir_arc);
             app.manage(current_profile_arc);
@@ -85,13 +112,19 @@ pub fn run() {
             }
 
             // Set up window event listener to save window state on close
+            setup_tray(app)?;
+
+            // Closing the window hides it to the tray so alerts keep running.
             let app_handle = app.handle().clone();
             if let Some(window) = app.get_webview_window("main") {
                 let app_handle_clone = app_handle.clone();
                 window.on_window_event(move |event| {
-                    if let tauri::WindowEvent::CloseRequested { .. } = event {
+                    if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                         if let Some(win) = app_handle_clone.get_webview_window("main") {
                             save_window_state(&win, &app_handle_clone);
+                            api.prevent_close();
+                            let _ = win.hide();
+                            notify_hidden_once(&app_handle_clone);
                         }
                     }
                 });
@@ -120,9 +153,75 @@ pub fn run() {
             commands::save_alert_settings,
             commands::load_alert_log,
             commands::test_alert,
+            commands::get_watch_list,
+            commands::open_market_in_game,
+            commands::load_trade_skills,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+fn show_main_window(app: &tauri::AppHandle) {
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.show();
+        let _ = win.unminimize();
+        let _ = win.set_focus();
+    }
+}
+
+/// Tray icon: left click shows the window; menu has Show and Quit.
+fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
+    use tauri::menu::{Menu, MenuItem};
+    use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+
+    let show = MenuItem::with_id(app, "show", "Show Market Toolbox", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&show, &quit])?;
+
+    let mut builder = TrayIconBuilder::with_id("main")
+        .tooltip("Market Toolbox")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id.as_ref() {
+            "show" => show_main_window(app),
+            "quit" => {
+                if let Some(win) = app.get_webview_window("main") {
+                    save_window_state(&win, app);
+                }
+                app.exit(0);
+            }
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                show_main_window(tray.app_handle());
+            }
+        });
+    if let Some(icon) = app.default_window_icon() {
+        builder = builder.icon(icon.clone());
+    }
+    builder.build(app)?;
+    Ok(())
+}
+
+/// The first time the window is hidden, say where the app went.
+fn notify_hidden_once(app: &tauri::AppHandle) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use tauri_plugin_notification::NotificationExt;
+    static SHOWN: AtomicBool = AtomicBool::new(false);
+    if !SHOWN.swap(true, Ordering::Relaxed) {
+        let _ = app
+            .notification()
+            .builder()
+            .title("Market Toolbox is still running")
+            .body("Alerts keep working. Use the tray icon to reopen or quit.")
+            .show();
+    }
 }
 
 fn restore_window_state(window: &tauri::WebviewWindow, app_data_dir: &PathBuf) {

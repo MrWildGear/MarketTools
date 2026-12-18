@@ -63,6 +63,13 @@ pub fn overbid(top_buy: f64) -> Option<f64> {
     Some(from_cents(ceil_to_tick(c + 1)))
 }
 
+/// Price as you'd type it into the EVE client (no separators).
+pub fn format_order_price(price: f64) -> String {
+    let s = format!("{price:.2}");
+    let s = s.trim_end_matches('0').trim_end_matches('.');
+    s.to_string()
+}
+
 pub fn npc_broker_fee(profile: &Profile) -> f64 {
     (profile.broker_fee_base
         - (profile.broker_relations as f64 * 0.3

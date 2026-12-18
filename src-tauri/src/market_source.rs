@@ -15,6 +15,8 @@ pub fn is_structure(location_id: i64) -> bool {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct EsiOrder {
+    #[serde(default)]
+    pub order_id: i64,
     pub type_id: i64,
     pub location_id: i64,
     pub price: f64,
@@ -120,6 +122,41 @@ impl MarketServices {
         None
     }
 
+    /// Every order for the given types at a station or structure. Structure
+    /// markets need a logged-in character with docking access; the whole
+    /// structure book is fetched once (ESI caches it ~5 min) then filtered.
+    pub async fn orders_at(&self, location_id: i64, type_ids: &[i64]) -> Result<Vec<EsiOrder>> {
+        let mut out = Vec::new();
+        if is_structure(location_id) {
+            let token = self
+                .any_token()
+                .await
+                .ok_or_else(|| anyhow!("log in to EVE to read structure markets"))?;
+            let all: Vec<EsiOrder> = self
+                .esi
+                .get_all_pages(&format!("/markets/structures/{location_id}/"), Some(&token))
+                .await?;
+            out.extend(all.into_iter().filter(|o| type_ids.contains(&o.type_id)));
+        } else {
+            let station = self.universe.station(&self.esi, location_id).await?;
+            for type_id in type_ids {
+                let orders: Vec<EsiOrder> = self
+                    .esi
+                    .get_all_pages(
+                        &format!(
+                            "/markets/{}/orders/?order_type=all&type_id={type_id}",
+                            station.region_id
+                        ),
+                        None,
+                    )
+                    .await?;
+                out.extend(orders);
+            }
+        }
+        out.retain(|o| o.location_id == location_id);
+        Ok(out)
+    }
+
     /// Station or structure info (structures need a logged-in character).
     pub async fn location(&self, location_id: i64) -> Result<StationInfo> {
         if is_structure(location_id) {
@@ -173,6 +210,7 @@ mod tests {
 
     fn o(price: f64, buy: bool, loc: i64) -> EsiOrder {
         EsiOrder {
+            order_id: 0,
             type_id: 34,
             location_id: loc,
             price,

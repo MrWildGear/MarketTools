@@ -132,6 +132,7 @@ impl From<AppSettingsDto> for AppSettings {
             window_y: dto.window_y,
             window_width: dto.window_width,
             window_height: dto.window_height,
+            log_dir: None,
         }
     }
 }
@@ -147,8 +148,12 @@ pub async fn load_settings(app: AppHandle) -> Result<AppSettingsDto, String> {
 #[tauri::command]
 pub async fn save_settings(app: AppHandle, settings: AppSettingsDto) -> Result<(), String> {
     let app_data_dir = get_app_data_dir(&app)?;
-    let settings_rust: AppSettings = settings.into();
-    settings_rust
+    // The UI only owns these fields; keep window position and log folder.
+    let mut current = AppSettings::load(&app_data_dir).unwrap_or_else(|_| AppSettings::default());
+    current.selected_profile = settings.selected_profile;
+    current.auto_copy_enabled = settings.auto_copy_enabled;
+    current.auto_copy_mode = settings.auto_copy_mode;
+    current
         .save(&app_data_dir)
         .map_err(|e| format!("Failed to save settings: {}", e))?;
     Ok(())
@@ -214,7 +219,11 @@ pub async fn delete_profile(app: AppHandle, profile_name: String) -> Result<(), 
 }
 
 #[tauri::command]
-pub async fn select_log_path(app: AppHandle) -> Result<(), String> {
+pub async fn select_log_path(
+    app: AppHandle,
+    log_dir: State<'_, Arc<RwLock<std::path::PathBuf>>>,
+    restart: State<'_, Arc<tokio::sync::Notify>>,
+) -> Result<(), String> {
     use std::sync::mpsc;
     use tauri_plugin_dialog::{DialogExt, FilePath};
 
@@ -232,11 +241,20 @@ pub async fn select_log_path(app: AppHandle) -> Result<(), String> {
         .map_err(|e| format!("Dialog error: {}", e))?;
 
     if let Some(path) = dialog_result {
-        // Update the log directory
-        // This would need to be stored and passed to the watcher
-        // For now, we'll just show a message
         if let Some(path_ref) = path.as_path() {
-            app.emit("status-update", format!("Log path: {}", path_ref.display()))
+            let new_dir = path_ref.to_path_buf();
+            *log_dir.write().await = new_dir.clone();
+            restart.notify_one();
+
+            let app_data_dir = get_app_data_dir(&app)?;
+            let mut settings =
+                AppSettings::load(&app_data_dir).unwrap_or_else(|_| AppSettings::default());
+            settings.log_dir = Some(new_dir.display().to_string());
+            settings
+                .save(&app_data_dir)
+                .map_err(|e| format!("Failed to save settings: {}", e))?;
+
+            app.emit("status-update", format!("Log path: {}", new_dir.display()))
                 .map_err(|e| format!("Failed to emit event: {}", e))?;
         }
     }
@@ -370,4 +388,93 @@ pub async fn test_alert(app: AppHandle) -> Result<(), String> {
     );
     crate::alerts::dispatch(&app, &dir, &reqwest::Client::new(), alert).await;
     Ok(())
+}
+
+#[tauri::command]
+pub async fn get_watch_list(
+    list: State<'_, crate::poller::WatchList>,
+) -> Result<Vec<crate::watch::WatchedOrder>, String> {
+    Ok(list.read().await.clone())
+}
+
+/// Open the market details window for `type_id` in the EVE client of a
+/// logged-in character (the first one, unless `character_name` is given).
+#[tauri::command]
+pub async fn open_market_in_game(
+    type_id: i64,
+    character_name: Option<String>,
+    services: State<'_, Arc<MarketServices>>,
+) -> Result<(), String> {
+    let chars = services.auth.characters().await;
+    let c = character_name
+        .and_then(|n| chars.iter().find(|c| c.name == n).cloned())
+        .or_else(|| chars.first().cloned())
+        .ok_or("Log in to EVE on the Account tab first")?;
+    let token = services
+        .auth
+        .access_token(c.character_id)
+        .await
+        .map_err(|e| e.to_string())?;
+    services
+        .esi
+        .post_empty(&format!("/ui/openwindow/marketdetails/?type_id={type_id}"), &token)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TradeSkills {
+    pub character_name: String,
+    pub accounting: u8,
+    pub broker_relations: u8,
+}
+
+/// Read Accounting and Broker Relations from a logged-in character.
+#[tauri::command]
+pub async fn load_trade_skills(
+    character_name: Option<String>,
+    services: State<'_, Arc<MarketServices>>,
+) -> Result<TradeSkills, String> {
+    const ACCOUNTING: i64 = 16622;
+    const BROKER_RELATIONS: i64 = 3446;
+
+    #[derive(Deserialize)]
+    struct Skill {
+        skill_id: i64,
+        active_skill_level: u8,
+    }
+    #[derive(Deserialize)]
+    struct Skills {
+        skills: Vec<Skill>,
+    }
+
+    let chars = services.auth.characters().await;
+    let c = character_name
+        .and_then(|n| chars.iter().find(|c| c.name == n).cloned())
+        .or_else(|| chars.first().cloned())
+        .ok_or("Log in to EVE on the Account tab first")?;
+    let token = services
+        .auth
+        .access_token(c.character_id)
+        .await
+        .map_err(|e| e.to_string())?;
+    let skills: Skills = services
+        .esi
+        .get(&format!("/characters/{}/skills/", c.character_id), Some(&token))
+        .await
+        .map_err(|e| e.to_string())?;
+    let level = |id: i64| {
+        skills
+            .skills
+            .iter()
+            .find(|s| s.skill_id == id)
+            .map(|s| s.active_skill_level)
+            .unwrap_or(0)
+    };
+    Ok(TradeSkills {
+        character_name: c.name,
+        accounting: level(ACCOUNTING),
+        broker_relations: level(BROKER_RELATIONS),
+    })
 }

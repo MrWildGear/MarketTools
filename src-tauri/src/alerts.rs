@@ -14,6 +14,8 @@ pub enum AlertKind {
     OrderTraded,
     /// One of your orders expired with stock left.
     OrderExpired,
+    /// Someone undercut your sell order or outbid your buy order.
+    Undercut,
     /// A contract was assigned to you.
     ContractNew,
     /// A contract you issued was accepted.
@@ -61,6 +63,7 @@ pub struct AlertSettings {
     pub discord_webhook: String,
     pub sales: bool,
     pub contracts: bool,
+    pub undercuts: bool,
 }
 
 impl Default for AlertSettings {
@@ -72,6 +75,7 @@ impl Default for AlertSettings {
             discord_webhook: String::new(),
             sales: true,
             contracts: true,
+            undercuts: true,
         }
     }
 }
@@ -96,6 +100,7 @@ impl AlertSettings {
     fn wants(&self, kind: AlertKind) -> bool {
         match kind {
             AlertKind::OrderTraded | AlertKind::OrderExpired => self.sales,
+            AlertKind::Undercut => self.undercuts,
             AlertKind::ContractNew
             | AlertKind::ContractAccepted
             | AlertKind::ContractFinished

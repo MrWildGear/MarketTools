@@ -7,6 +7,9 @@ use crate::contracts::{Contract, ContractEvent, ContractSnapshot};
 use crate::esi::auth::Character;
 use crate::market_source::MarketServices;
 use crate::sales::{HistoryOrder, Order, OrderEvent, OrderSnapshot};
+use crate::watch::{self, Standing, WatchState, WatchedOrder};
+use std::collections::HashSet;
+use tokio::sync::RwLock;
 use anyhow::Result;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -65,37 +68,52 @@ struct MarketPrice {
     average_price: Option<f64>,
 }
 
+/// Latest watch list, shared with the `get_watch_list` command.
+pub type WatchList = Arc<RwLock<Vec<WatchedOrder>>>;
+
 pub struct Poller {
     app: AppHandle,
     services: Arc<MarketServices>,
     dir: PathBuf,
     http: reqwest::Client,
+    watch_list: WatchList,
 }
 
 impl Poller {
-    pub fn new(app: AppHandle, services: Arc<MarketServices>, dir: PathBuf) -> Self {
+    pub fn new(
+        app: AppHandle,
+        services: Arc<MarketServices>,
+        dir: PathBuf,
+        watch_list: WatchList,
+    ) -> Self {
         Self {
             app,
             services,
             dir,
             http: reqwest::Client::new(),
+            watch_list,
         }
     }
 
     pub async fn run(self) {
         loop {
             let settings = AlertSettings::load(&self.dir);
+            let mut all_orders: Vec<(Character, Vec<Order>)> = Vec::new();
             for character in self.services.auth.characters().await {
-                if settings.sales {
-                    if let Err(e) = self.poll_orders(&character).await {
-                        self.report_error(&character, "orders", e);
-                    }
+                // Orders are always read: the watch list needs them even when
+                // sale alerts are off (dispatch filters the alerts).
+                match self.poll_orders(&character).await {
+                    Ok(orders) => all_orders.push((character.clone(), orders)),
+                    Err(e) => self.report_error(&character, "orders", e),
                 }
                 if settings.contracts {
                     if let Err(e) = self.poll_contracts(&character).await {
                         self.report_error(&character, "contracts", e);
                     }
                 }
+            }
+            if !all_orders.is_empty() {
+                self.update_watch_list(&all_orders).await;
             }
             tokio::time::sleep(POLL_EVERY).await;
         }
@@ -142,7 +160,7 @@ impl Poller {
             .unwrap_or_else(|_| format!("Character {id}"))
     }
 
-    async fn poll_orders(&self, c: &Character) -> Result<()> {
+    async fn poll_orders(&self, c: &Character) -> Result<Vec<Order>> {
         let token = self.services.auth.access_token(c.character_id).await?;
         let esi = &self.services.esi;
         let orders: Vec<Order> = esi
@@ -164,7 +182,7 @@ impl Poller {
             HashMap::new()
         };
 
-        let events = snap.diff(orders, &history, now());
+        let events = snap.diff(orders.clone(), &history, now());
         save_state(&path, &snap);
 
         for event in events {
@@ -218,7 +236,110 @@ impl Poller {
             };
             self.send(alert).await;
         }
-        Ok(())
+        Ok(orders)
+    }
+
+    /// Compare every open order with its live market book, publish the watch
+    /// list to the UI, and alert on new undercuts.
+    async fn update_watch_list(&self, all: &[(Character, Vec<Order>)]) {
+        let mine: HashSet<i64> = all
+            .iter()
+            .flat_map(|(_, orders)| orders.iter().map(|o| o.order_id))
+            .collect();
+
+        // One book fetch per location covering all its types.
+        let mut by_location: HashMap<i64, Vec<i64>> = HashMap::new();
+        for (_, orders) in all {
+            for o in orders {
+                let types = by_location.entry(o.location_id).or_default();
+                if !types.contains(&o.type_id) {
+                    types.push(o.type_id);
+                }
+            }
+        }
+        let mut books = HashMap::new();
+        for (location, types) in &by_location {
+            books.insert(*location, self.services.orders_at(*location, types).await);
+        }
+
+        let mut list = Vec::new();
+        for (c, orders) in all {
+            for o in orders {
+                let type_name = self.type_name(o.type_id).await;
+                let location_name = self.location_name(Some(o.location_id)).await;
+                let mut w = WatchedOrder {
+                    order_id: o.order_id,
+                    character_name: c.name.clone(),
+                    type_id: o.type_id,
+                    type_name,
+                    location_id: o.location_id,
+                    location_name,
+                    is_buy_order: o.is_buy_order,
+                    price: o.price,
+                    volume_remain: o.volume_remain,
+                    volume_total: o.volume_total,
+                    best_competitor: -1.0,
+                    standing: Standing::Unknown,
+                    suggested: -1.0,
+                    error: None,
+                };
+                match books.get(&o.location_id) {
+                    Some(Ok(book)) => {
+                        let (price, best, standing, suggested) = watch::evaluate(o, book, &mine);
+                        w.price = price;
+                        w.best_competitor = best;
+                        w.standing = standing;
+                        w.suggested = suggested;
+                    }
+                    Some(Err(e)) => w.error = Some(format!("{e}")),
+                    None => {}
+                }
+                list.push(w);
+            }
+        }
+        list.sort_by(|a, b| {
+            (a.standing != Standing::Beaten)
+                .cmp(&(b.standing != Standing::Beaten))
+                .then(a.type_name.cmp(&b.type_name))
+        });
+
+        let path = state_path(&self.dir, "watch.json");
+        let mut state: WatchState = load_state(&path);
+        let fresh: Vec<WatchedOrder> = state.newly_beaten(&list).into_iter().cloned().collect();
+        save_state(&path, &state);
+
+        eprintln!(
+            "Watch list: {} orders, {} beaten, {} without market data",
+            list.len(),
+            list.iter().filter(|w| w.standing == Standing::Beaten).count(),
+            list.iter().filter(|w| w.error.is_some()).count()
+        );
+        for w in list.iter().filter(|w| w.error.is_some()) {
+            eprintln!("  {} @ {}: {}", w.type_name, w.location_name, w.error.as_deref().unwrap_or(""));
+        }
+        *self.watch_list.write().await = list.clone();
+        self.app.emit("watch-list", &list).ok();
+
+        for w in fresh {
+            let (verb, what) = if w.is_buy_order {
+                ("Outbid", "buy")
+            } else {
+                ("Undercut", "sell")
+            };
+            self.send(Alert::new(
+                AlertKind::Undercut,
+                &w.character_name,
+                format!("{verb}: {}", w.type_name),
+                format!(
+                    "Your {what} at {} vs {}\nRetake top at {}\n{}",
+                    format_isk(w.price),
+                    format_isk(w.best_competitor),
+                    crate::pricing::format_order_price(w.suggested),
+                    w.location_name
+                ),
+            ))
+            .await;
+        }
     }
 
     /// Rough value of a contract's included items at EVE average prices.

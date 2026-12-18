@@ -6,7 +6,7 @@ import { Input } from './ui/input';
 import { Switch } from './ui/switch';
 import { Button } from './ui/button';
 import { Alert, AlertKind, AlertSettings } from '@/lib/types';
-import { Bell, FileText, Package, ShoppingCart, Truck, XCircle } from 'lucide-react';
+import { Bell, FileText, Package, ShoppingCart, TrendingDown, Truck, XCircle } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
 interface AlertsTabProps {
@@ -16,6 +16,7 @@ interface AlertsTabProps {
 const ICONS: Record<AlertKind, typeof Bell> = {
   orderTraded: ShoppingCart,
   orderExpired: Package,
+  undercut: TrendingDown,
   contractNew: FileText,
   contractAccepted: FileText,
   contractFinished: Truck,
@@ -79,7 +80,7 @@ export function AlertsTab({ alerts }: AlertsTabProps) {
               {toggle('alert-toast', 'Windows notification', 'toast')}
               {toggle('alert-contracts', 'Contracts', 'contracts')}
               {toggle('alert-sound', 'Sound', 'sound')}
-              <div />
+              {toggle('alert-undercuts', 'Undercut / outbid', 'undercuts')}
               {toggle('alert-discord', 'Discord', 'discord')}
             </div>
             {settings.discord && (

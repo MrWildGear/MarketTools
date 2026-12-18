@@ -10,7 +10,7 @@ import { FiresaleBanner } from './FiresaleBanner';
 import { ImportPanel } from './ImportPanel';
 import { formatISK, formatPercent, formatOrderPrice, formatQuantity } from '@/lib/calculations';
 import { cn } from '@/lib/utils';
-import { Copy, Check } from 'lucide-react';
+import { Copy, Check, ExternalLink } from 'lucide-react';
 import { writeText } from '@tauri-apps/plugin-clipboard-manager';
 import { Button } from './ui/button';
 
@@ -144,8 +144,23 @@ export function OverviewTab({
     <div className="flex flex-col gap-4 p-6">
       {/* Item Name */}
       <div className="mb-4">
-        <h2 className="text-2xl font-bold">
+        <h2 className="flex items-center gap-2 text-2xl font-bold">
           {marketData?.itemName || 'No item selected'}
+          {marketData && (
+            <Button
+              variant="ghost"
+              size="sm"
+              className="h-7 w-7 p-0"
+              title="Open market in game"
+              onClick={() =>
+                invoke('open_market_in_game', { typeId: marketData.typeId }).catch((e) =>
+                  console.error(e)
+                )
+              }
+            >
+              <ExternalLink className="h-4 w-4" />
+            </Button>
+          )}
         </h2>
       </div>
 

@@ -119,6 +119,7 @@ export interface FiresaleFlags {
 export type AlertKind =
   | 'orderTraded'
   | 'orderExpired'
+  | 'undercut'
   | 'contractNew'
   | 'contractAccepted'
   | 'contractFinished'
@@ -141,4 +142,27 @@ export interface AlertSettings {
   discordWebhook: string;
   sales: boolean;
   contracts: boolean;
+  undercuts: boolean;
+}
+
+export type Standing = 'top' | 'tied' | 'beaten' | 'unknown';
+
+/** One of your open orders compared with the live market. */
+export interface WatchedOrder {
+  orderId: number;
+  characterName: string;
+  typeId: number;
+  typeName: string;
+  locationId: number;
+  locationName: string;
+  isBuyOrder: boolean;
+  price: number;
+  volumeRemain: number;
+  volumeTotal: number;
+  /** Best price among other people's orders, -1 if none. */
+  bestCompetitor: number;
+  standing: Standing;
+  /** Price to retake the top spot, -1 if on top or unknown. */
+  suggested: number;
+  error: string | null;
 }

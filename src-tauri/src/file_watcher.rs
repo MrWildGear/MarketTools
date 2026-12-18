@@ -14,6 +14,7 @@ pub async fn watch_market_logs(
     app: AppHandle,
     log_dir: Arc<RwLock<PathBuf>>,
     current_profile: Arc<RwLock<Profile>>,
+    restart: Arc<tokio::sync::Notify>,
 ) {
     loop {
         let current_dir = log_dir.read().await.clone();
@@ -65,7 +66,11 @@ pub async fn watch_market_logs(
 
         // Listen for file changes from async channel
         loop {
-            match async_rx.recv().await {
+            let next = tokio::select! {
+                e = async_rx.recv() => e,
+                _ = restart.notified() => break, // folder changed: re-watch
+            };
+            match next {
                 Some(Ok(event)) => {
                     if let EventKind::Create(_) = event.kind {
                         for path in event.paths {

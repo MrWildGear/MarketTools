@@ -15,6 +15,9 @@ pub struct AppSettings {
     pub window_width: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window_height: Option<u32>,
+    /// Market log folder chosen by the user (default EVE folder if unset).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log_dir: Option<String>,
 }
 
 impl AppSettings {
@@ -27,6 +30,7 @@ impl AppSettings {
             window_y: None,
             window_width: None,
             window_height: None,
+            log_dir: None,
         }
     }
 

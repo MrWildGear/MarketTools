@@ -4,6 +4,9 @@ import { Input } from './ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from './ui/select';
 import { Button } from './ui/button';
 import { Profile } from '@/lib/types';
+import { useState } from 'react';
+import { invoke } from '@tauri-apps/api/core';
+import { Download } from 'lucide-react';
 
 interface CharacterSettingsTabProps {
   profile: Profile;
@@ -16,6 +19,20 @@ export function CharacterSettingsTab({
 }: CharacterSettingsTabProps) {
   const updateField = <K extends keyof Profile>(key: K, value: Profile[K]) => {
     onProfileUpdate({ ...profile, [key]: value });
+  };
+
+  const [skillMsg, setSkillMsg] = useState<string | null>(null);
+
+  const loadFromEve = async () => {
+    try {
+      const s = await invoke<{ characterName: string; accounting: number; brokerRelations: number }>(
+        'load_trade_skills'
+      );
+      onProfileUpdate({ ...profile, accounting: s.accounting, brokerRelations: s.brokerRelations });
+      setSkillMsg(`Loaded from ${s.characterName}. Click Save to keep them in this profile.`);
+    } catch (e) {
+      setSkillMsg(String(e));
+    }
   };
 
   const resetToDefaults = () => {
@@ -157,7 +174,12 @@ export function CharacterSettingsTab({
         </CardContent>
       </Card>
 
-      <div className="flex justify-end">
+      <div className="flex items-center justify-end gap-2">
+        {skillMsg && <span className="mr-auto text-sm text-muted-foreground">{skillMsg}</span>}
+        <Button onClick={loadFromEve} variant="outline">
+          <Download className="mr-2 h-4 w-4" />
+          Load skills from EVE
+        </Button>
         <Button onClick={resetToDefaults} variant="outline">
           Default settings
         </Button>
