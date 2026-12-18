@@ -332,7 +332,7 @@ export function WatchTab() {
                   {!collapsed.has('sold') && (
                     <div className="px-3 pb-3">
                       <p className="pt-2 text-xs text-muted-foreground">
-                        Kept for 10 minutes after selling out so you can open the market and relist.
+                        Listed as soon as an order leaves your open orders, for 10 minutes, so you can open the market and relist. "Confirming" means ESI's order history hasn't said yet that it sold.
                       </p>
                       <OrderTable
                         orders={soldOut}
@@ -631,9 +631,18 @@ function OrderTable({
               <td className="py-2 text-center">
                 {soldAgo >= 0 ? (
                   <>
-                    <span className="rounded bg-green-600/15 px-2 py-0.5 text-xs font-semibold text-green-600 dark:text-green-400">
-                      {w.isBuyOrder ? 'Filled' : 'Sold out'}
-                    </span>
+                    {w.closing ? (
+                      <span
+                        className="rounded bg-muted px-2 py-0.5 text-xs font-semibold text-muted-foreground"
+                        title="Gone from your open orders. ESI's order history (updates about hourly) will confirm it sold; it is removed if it was cancelled or expired."
+                      >
+                        Closed · confirming
+                      </span>
+                    ) : (
+                      <span className="rounded bg-green-600/15 px-2 py-0.5 text-xs font-semibold text-green-600 dark:text-green-400">
+                        {w.isBuyOrder ? 'Filled' : 'Sold out'}
+                      </span>
+                    )}
                     <div className="mt-1 text-xs text-muted-foreground">
                       {timeAgo(soldAgo)} · {Math.max(1, Math.ceil((SOLD_OUT_KEEP_SECS - soldAgo) / 60))} min left
                     </div>

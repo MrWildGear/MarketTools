@@ -48,8 +48,12 @@ pub enum OrderEvent {
         quantity: i64,
         remaining: i64,
     },
+    /// Order left your open orders; history will say why (later).
+    Vanished { order: Order },
     /// Order expired with stock left.
     Expired { order: Order },
+    /// You cancelled the order (anything sold before is a Traded event).
+    Cancelled { order: Order },
     /// Order is gone and history never told us why.
     ClosedUnknown { order: Order },
 }
@@ -95,8 +99,9 @@ impl OrderSnapshot {
         }
 
         for (id, prev) in self.orders.drain() {
-            if !current.contains_key(&id) {
-                self.pending.entry(id).or_insert((prev, now));
+            if !current.contains_key(&id) && !self.pending.contains_key(&id) {
+                events.push(OrderEvent::Vanished { order: prev.clone() });
+                self.pending.insert(id, (prev, now));
             }
         }
         self.orders = current;
@@ -106,14 +111,19 @@ impl OrderSnapshot {
             if let Some(h) = history.get(id) {
                 let sold = order.volume_remain - h.volume_remain;
                 if sold > 0 {
+                    // A cancelled or expired order can have stock left: not sold out.
                     events.push(OrderEvent::Traded {
                         order: order.clone(),
                         quantity: sold,
-                        remaining: 0,
+                        remaining: h.volume_remain,
                     });
                 }
                 if h.state == "expired" && h.volume_remain > 0 {
                     events.push(OrderEvent::Expired {
+                        order: order.clone(),
+                    });
+                } else if h.state == "cancelled" && h.volume_remain > 0 {
+                    events.push(OrderEvent::Cancelled {
                         order: order.clone(),
                     });
                 }
@@ -237,7 +247,12 @@ mod tests {
     #[test]
     fn sold_out_confirmed_by_history() {
         let mut s = started(vec![order(1, 4)]);
-        assert!(s.diff(vec![], &HashMap::new(), 60).is_empty());
+        // Leaving the open list is reported once, straight away.
+        assert_eq!(
+            s.diff(vec![], &HashMap::new(), 60),
+            vec![OrderEvent::Vanished { order: order(1, 4) }]
+        );
+        assert!(s.diff(vec![], &HashMap::new(), 90).is_empty());
         assert!(s.has_pending());
         let e = s.diff(vec![], &hist(1, 0, "expired"), 120);
         assert_eq!(
@@ -252,11 +267,19 @@ mod tests {
     }
 
     #[test]
-    fn cancelled_is_silent_unless_something_sold() {
+    fn cancelled_reports_any_sale_without_calling_it_sold_out() {
         let mut s = started(vec![order(1, 4)]);
         s.diff(vec![], &HashMap::new(), 60);
-        assert!(s.diff(vec![], &hist(1, 4, "cancelled"), 120).is_empty());
+        let e = s.diff(vec![], &hist(1, 4, "cancelled"), 120);
+        assert!(matches!(e[..], [OrderEvent::Cancelled { .. }]));
         assert!(!s.has_pending());
+
+        // 1 sold before cancelling with 3 left: a trade, not "sold out".
+        let mut s = started(vec![order(1, 4)]);
+        s.diff(vec![], &HashMap::new(), 60);
+        let e = s.diff(vec![], &hist(1, 3, "cancelled"), 120);
+        assert!(matches!(e[0], OrderEvent::Traded { quantity: 1, remaining: 3, .. }));
+        assert!(matches!(e[1], OrderEvent::Cancelled { .. }));
     }
 
     #[test]

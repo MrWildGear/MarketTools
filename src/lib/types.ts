@@ -232,6 +232,8 @@ export interface WatchedOrder {
   pricesFrom: number;
   /** Unix seconds when it sold out (or filled); 0 while open. Kept 10 minutes. */
   soldOutAt: number;
+  /** Left your open orders; not yet confirmed sold by order history. */
+  closing?: boolean;
   /** Units others list at a better price than yours. */
   unitsAhead: number;
 }

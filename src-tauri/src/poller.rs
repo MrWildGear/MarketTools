@@ -122,6 +122,9 @@ pub struct Poller {
     last_books: std::sync::Mutex<HashMap<i64, LastBook>>,
     /// Orders that sold out recently, as last shown.
     sold_out: std::sync::Mutex<Vec<WatchedOrder>>,
+    /// Orders already shown as closed, so a late confirmation (after their
+    /// 10 minutes) doesn't list them again.
+    closed_seen: std::sync::Mutex<HashSet<i64>>,
     saved_at: WatchListSavedAt,
 }
 
@@ -146,6 +149,9 @@ impl Poller {
             // Recently sold-out orders carry over a restart too.
             sold_out: std::sync::Mutex::new(
                 saved.orders.iter().filter(|w| w.sold_out_at > 0).cloned().collect(),
+            ),
+            closed_seen: std::sync::Mutex::new(
+                saved.orders.iter().filter(|w| w.sold_out_at > 0).map(|w| w.order_id).collect(),
             ),
             saved_at,
         }
@@ -253,8 +259,28 @@ impl Poller {
         alerts::dispatch(&self.app, &self.dir, &self.http, alert).await;
     }
 
-    /// Keep a sold-out order listed for a while, as it last looked.
-    async fn remember_sold_out(&self, character: &str, order: &Order, type_name: &str, place: &str) {
+    /// List a closed order under "Recently sold out" for a while, as it last
+    /// looked. `confirmed` is false when it just left your open orders and
+    /// history hasn't said yet whether it sold.
+    async fn remember_closed(
+        &self,
+        character: &str,
+        order: &Order,
+        type_name: &str,
+        place: &str,
+        confirmed: bool,
+    ) {
+        {
+            let mut list = self.sold_out.lock().unwrap();
+            if let Some(w) = list.iter_mut().find(|w| w.order_id == order.order_id) {
+                w.closing &= !confirmed;
+                return;
+            }
+            // Shown already and its time is up: don't list it again.
+            if self.closed_seen.lock().unwrap().contains(&order.order_id) {
+                return;
+            }
+        }
         let last = self
             .watch_list
             .read()
@@ -286,13 +312,21 @@ impl Poller {
             volume: -1.0,
             prices_from: 0,
             sold_out_at: 0,
+            closing: false,
             units_ahead: 0,
         });
         w.volume_remain = 0;
         w.sold_out_at = now();
+        w.closing = !confirmed;
+        self.closed_seen.lock().unwrap().insert(w.order_id);
         let mut list = self.sold_out.lock().unwrap();
         list.retain(|x| x.order_id != w.order_id);
         list.push(w);
+    }
+
+    /// It was cancelled or expired after all: take it off "Recently sold out".
+    fn forget_closed(&self, order_id: i64) {
+        self.sold_out.lock().unwrap().retain(|w| w.order_id != order_id);
     }
 
     /// Send an alert about one item, starred if it is on your tracked list.
@@ -380,7 +414,7 @@ impl Poller {
                     let (title, body, filled) =
                         trade_message(&order, quantity, remaining, &name, &place, format_isk);
                     let kind = if filled {
-                        self.remember_sold_out(&c.name, &order, &name, &place).await;
+                        self.remember_closed(&c.name, &order, &name, &place, true).await;
                         AlertKind::OrderFilled
                     } else {
                         AlertKind::OrderTraded
@@ -389,7 +423,18 @@ impl Poller {
                         .await;
                     continue;
                 }
+                OrderEvent::Vanished { order } => {
+                    let name = self.type_name(order.type_id).await;
+                    let place = self.location_name(Some(order.location_id)).await;
+                    self.remember_closed(&c.name, &order, &name, &place, false).await;
+                    continue;
+                }
+                OrderEvent::Cancelled { order } => {
+                    self.forget_closed(order.order_id);
+                    continue;
+                }
                 OrderEvent::Expired { order } => {
+                    self.forget_closed(order.order_id);
                     let name = self.type_name(order.type_id).await;
                     Alert::new(
                         AlertKind::OrderExpired,
@@ -555,6 +600,7 @@ impl Poller {
                     volume: volumes.get(&o.type_id).copied().unwrap_or(-1.0),
                     prices_from: 0,
                     sold_out_at: 0,
+            closing: false,
                     units_ahead: 0,
                 };
                 let old = stale.get(&o.location_id);

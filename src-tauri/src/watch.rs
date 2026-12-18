@@ -64,6 +64,10 @@ pub struct WatchedOrder {
     /// open. Sold-out orders stay listed for a while so you can relist.
     #[serde(default)]
     pub sold_out_at: u64,
+    /// Left your open orders but order history (about hourly) has not yet
+    /// confirmed it sold; it is dropped if it turns out cancelled or expired.
+    #[serde(default)]
+    pub closing: bool,
     /// Units others list at a better price than yours (0 when on top).
     #[serde(default)]
     pub units_ahead: i64,
@@ -282,6 +286,7 @@ mod tests {
             relocation: None,
             prices_from: 0,
             sold_out_at: 0,
+            closing: false,
             units_ahead: 0,
         }
     }
