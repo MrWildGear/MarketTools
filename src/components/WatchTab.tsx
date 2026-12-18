@@ -16,6 +16,7 @@ const STANDING_STYLE: Record<Standing, { label: string; className: string }> = {
   unknown: { label: '?', className: 'bg-muted text-muted-foreground' },
 };
 
+const ACTIVE_KEY = 'watch-active-order';
 const COLLAPSED_KEY = 'myOrders.collapsed';
 
 function loadCollapsed(): Set<string> {
@@ -67,6 +68,15 @@ function SummaryText({ s }: { s: Summary }) {
 export function WatchTab() {
   const [list, setList] = useState<WatchedOrder[] | null>(null);
   const [copied, setCopied] = useState<number | null>(null);
+  // The order you last copied or opened stays highlighted until you pick another.
+  const [active, setActive] = useState<number | null>(() => {
+    const v = sessionStorage.getItem(ACTIVE_KEY);
+    return v ? Number(v) : null;
+  });
+  const markActive = (orderId: number) => {
+    setActive(orderId);
+    sessionStorage.setItem(ACTIVE_KEY, String(orderId));
+  };
   const [error, setError] = useState<string | null>(null);
   const [collapsed, setCollapsed] = useState<Set<string>>(loadCollapsed);
   const [slots, setSlots] = useState<OrderSlots[]>([]);
@@ -95,14 +105,16 @@ export function WatchTab() {
   };
 
   const copy = async (w: WatchedOrder) => {
+    markActive(w.orderId);
     await writeText(formatOrderPrice(w.suggested));
     setCopied(w.orderId);
     setTimeout(() => setCopied(null), 2000);
   };
 
-  const openInGame = async (typeId: number, characterName: string) => {
+  const openInGame = async (w: WatchedOrder) => {
+    markActive(w.orderId);
     try {
-      await invoke('open_market_in_game', { typeId, characterName });
+      await invoke('open_market_in_game', { typeId: w.typeId, characterName: w.characterName });
       setError(null);
     } catch (e) {
       setError(String(e));
@@ -193,6 +205,7 @@ export function WatchTab() {
                                   orders={here}
                                   now={now}
                                   copied={copied}
+                                  active={active}
                                   onCopy={copy}
                                   onOpen={openInGame}
                                 />
@@ -277,11 +290,13 @@ interface OrderTableProps {
   orders: WatchedOrder[];
   now: number;
   copied: number | null;
+  /** Last copied or opened order, highlighted. */
+  active: number | null;
   onCopy: (w: WatchedOrder) => void;
-  onOpen: (typeId: number, characterName: string) => void;
+  onOpen: (w: WatchedOrder) => void;
 }
 
-function OrderTable({ orders, now, copied, onCopy, onOpen }: OrderTableProps) {
+function OrderTable({ orders, now, copied, active, onCopy, onOpen }: OrderTableProps) {
   return (
     <table className="w-full text-sm">
       <thead className="text-left text-xs text-muted-foreground">
@@ -301,7 +316,14 @@ function OrderTable({ orders, now, copied, onCopy, onOpen }: OrderTableProps) {
           const sinceChange = w.statusChangedAt > 0 ? now - w.statusChangedAt : -1;
           const fresh = sinceChange >= 0 && sinceChange < 15 * 60;
           return (
-            <tr key={w.orderId} className={cn('align-top', fresh && 'bg-yellow-500/10')}>
+            <tr
+              key={w.orderId}
+              className={cn(
+                'align-top',
+                fresh && 'bg-yellow-500/10',
+                w.orderId === active && 'bg-sky-500/15 outline outline-2 -outline-offset-2 outline-sky-500'
+              )}
+            >
               <td className="py-2 pl-1">
                 <div className="font-medium">
                   <span
@@ -366,7 +388,7 @@ function OrderTable({ orders, now, copied, onCopy, onOpen }: OrderTableProps) {
                   size="sm"
                   className="h-7 w-7 p-0"
                   title="Open market in game"
-                  onClick={() => onOpen(w.typeId, w.characterName)}
+                  onClick={() => onOpen(w)}
                 >
                   <ExternalLink className="h-4 w-4" />
                 </Button>
