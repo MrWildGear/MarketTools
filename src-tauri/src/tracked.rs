@@ -48,6 +48,33 @@ impl TrackedItem {
     }
 }
 
+/// The tracked entry for `type_id` if it wants sale alerts.
+pub fn wants_sales(items: &[TrackedItem], type_id: i64) -> Option<&TrackedItem> {
+    items.iter().find(|i| i.type_id == type_id && i.sales)
+}
+
+/// Title and body for a favourite leaving your open orders: the price it was
+/// listed at, the total, and the best other price there at the last check.
+pub fn sold_out_message(
+    type_name: &str,
+    quantity: i64,
+    price: f64,
+    best_other: f64,
+    place: &str,
+    isk: impl Fn(f64) -> String,
+) -> (String, String) {
+    let mut body = format!(
+        "{quantity}× at {} = {}",
+        isk(price),
+        isk(price * quantity as f64)
+    );
+    if best_other > 0.0 {
+        body.push_str(&format!("\nNext cheapest there: {}", isk(best_other)));
+    }
+    body.push_str(&format!("\n{place}\nJust left your open orders; order history will confirm the sale."));
+    (format!("★ Sold out: {quantity}× {type_name}"), body)
+}
+
 fn path(dir: &Path) -> PathBuf {
     dir.join("tracked_items.json")
 }
@@ -107,6 +134,17 @@ mod tests {
         let mut a = alert(AlertKind::OrderTraded);
         mark(&mut a, &items, 1);
         assert!(!a.tracked && !a.title.starts_with('★'));
+    }
+
+    #[test]
+    fn favourite_sold_out_shows_price_and_total() {
+        let isk = |v: f64| format!("{v}");
+        let (t, b) = sold_out_message("Hulk", 2, 194_100_000.0, 190_000_000.0, "C-J6MT", isk);
+        assert_eq!(t, "★ Sold out: 2× Hulk");
+        assert!(b.starts_with("2× at 194100000 = 388200000"));
+        assert!(b.contains("Next cheapest there: 190000000"));
+        let (_, b) = sold_out_message("Hulk", 1, 5.0, -1.0, "Jita", isk);
+        assert!(!b.contains("Next cheapest"));
     }
 
     #[test]

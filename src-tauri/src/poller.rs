@@ -125,6 +125,9 @@ pub struct Poller {
     /// Orders already shown as closed, so a late confirmation (after their
     /// 10 minutes) doesn't list them again.
     closed_seen: std::sync::Mutex<HashSet<i64>>,
+    /// Favourites already alerted as sold out when they left your orders, so
+    /// the later confirmation doesn't alert twice.
+    early_sold_alerts: std::sync::Mutex<HashSet<i64>>,
     saved_at: WatchListSavedAt,
 }
 
@@ -153,6 +156,7 @@ impl Poller {
             closed_seen: std::sync::Mutex::new(
                 saved.orders.iter().filter(|w| w.sold_out_at > 0).map(|w| w.order_id).collect(),
             ),
+            early_sold_alerts: Default::default(),
             saved_at,
         }
     }
@@ -415,6 +419,9 @@ impl Poller {
                         trade_message(&order, quantity, remaining, &name, &place, format_isk);
                     let kind = if filled {
                         self.remember_closed(&c.name, &order, &name, &place, true).await;
+                        if self.early_sold_alerts.lock().unwrap().remove(&order.order_id) {
+                            continue; // already alerted when it left your orders
+                        }
                         AlertKind::OrderFilled
                     } else {
                         AlertKind::OrderTraded
@@ -427,9 +434,42 @@ impl Poller {
                     let name = self.type_name(order.type_id).await;
                     let place = self.location_name(Some(order.location_id)).await;
                     self.remember_closed(&c.name, &order, &name, &place, false).await;
+                    // Favourites alert straight away, with the price.
+                    let tracked = crate::tracked::load(&self.dir);
+                    if let Some(item) = crate::tracked::wants_sales(&tracked, order.type_id) {
+                        let best_other = self
+                            .watch_list
+                            .read()
+                            .await
+                            .iter()
+                            .find(|w| w.order_id == order.order_id)
+                            .map_or(-1.0, |w| w.best_competitor);
+                        let (title, mut body) = crate::tracked::sold_out_message(
+                            &name,
+                            order.volume_remain,
+                            order.price,
+                            best_other,
+                            &place,
+                            format_isk,
+                        );
+                        if !item.note.trim().is_empty() {
+                            body = format!("{body}\n{}", item.note.trim());
+                        }
+                        let mut alert = Alert::new(
+                            AlertKind::OrderFilled,
+                            &c.name,
+                            title,
+                            body,
+                        );
+                        alert.tracked = true;
+                        alert.ping = item.discord_ping;
+                        self.early_sold_alerts.lock().unwrap().insert(order.order_id);
+                        self.send(alert).await;
+                    }
                     continue;
                 }
                 OrderEvent::Cancelled { order } => {
+                    self.early_sold_alerts.lock().unwrap().remove(&order.order_id);
                     self.forget_closed(order.order_id);
                     continue;
                 }
