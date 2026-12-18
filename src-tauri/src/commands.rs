@@ -1,10 +1,10 @@
-use crate::profile::Profile;
 use crate::market_source::MarketServices;
+use crate::profile::Profile;
 use crate::settings::AppSettings;
 use crate::shipping::ShippingRoute;
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, Manager, State};
 use std::sync::Arc;
+use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::RwLock;
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -32,6 +32,8 @@ pub struct ProfileDto {
     pub firesale_gap: f64,
     #[serde(default = "crate::profile::default_move_min_gain")]
     pub move_min_gain: f64,
+    #[serde(default = "crate::profile::default_import_target_profit")]
+    pub import_target_profit: f64,
     #[serde(default)]
     pub auto_standings: bool,
 }
@@ -57,6 +59,7 @@ impl From<Profile> for ProfileDto {
             sales_tax_base: profile.sales_tax_base,
             firesale_gap: profile.firesale_gap,
             move_min_gain: profile.move_min_gain,
+            import_target_profit: profile.import_target_profit,
             auto_standings: profile.auto_standings,
         }
     }
@@ -83,6 +86,7 @@ impl From<ProfileDto> for Profile {
             sales_tax_base: dto.sales_tax_base,
             firesale_gap: dto.firesale_gap,
             move_min_gain: dto.move_min_gain,
+            import_target_profit: dto.import_target_profit,
             auto_standings: dto.auto_standings,
         }
     }
@@ -148,8 +152,8 @@ impl From<AppSettingsDto> for AppSettings {
 #[tauri::command]
 pub async fn load_settings(app: AppHandle) -> Result<AppSettingsDto, String> {
     let app_data_dir = get_app_data_dir(&app)?;
-    let settings = AppSettings::load(&app_data_dir)
-        .map_err(|e| format!("Failed to load settings: {}", e))?;
+    let settings =
+        AppSettings::load(&app_data_dir).map_err(|e| format!("Failed to load settings: {}", e))?;
     Ok(AppSettingsDto::from(settings))
 }
 
@@ -170,8 +174,7 @@ pub async fn save_settings(app: AppHandle, settings: AppSettingsDto) -> Result<(
 #[tauri::command]
 pub async fn list_profiles(app: AppHandle) -> Result<Vec<String>, String> {
     let profiles_dir = get_profiles_dir(&app)?;
-    Profile::list_all(&profiles_dir)
-        .map_err(|e| format!("Failed to list profiles: {}", e))
+    Profile::list_all(&profiles_dir).map_err(|e| format!("Failed to list profiles: {}", e))
 }
 
 #[tauri::command]
@@ -183,22 +186,22 @@ pub async fn load_profile(
     let profiles_dir = get_profiles_dir(&app)?;
     let profile = Profile::load(&profiles_dir, &profile_name)
         .map_err(|e| format!("Failed to load profile: {}", e))?;
-    
+
     // Update the managed profile state
     *current_profile.write().await = profile.clone();
-    
+
     Ok(Some(ProfileDto::from(profile)))
 }
 
 #[tauri::command]
 pub async fn save_profile(
-    app: AppHandle, 
+    app: AppHandle,
     profile: ProfileDto,
     current_profile: State<'_, Arc<RwLock<Profile>>>,
 ) -> Result<(), String> {
     let profiles_dir = get_profiles_dir(&app)?;
     let profile_rust: Profile = profile.into();
-    
+
     // Check if this is the currently selected profile by checking settings
     let app_data_dir = get_app_data_dir(&app)?;
     let is_current_profile = if let Ok(settings) = AppSettings::load(&app_data_dir) {
@@ -206,12 +209,12 @@ pub async fn save_profile(
     } else {
         false
     };
-    
+
     // Update the managed profile state if this is the currently selected profile
     if is_current_profile {
         *current_profile.write().await = profile_rust.clone();
     }
-    
+
     profile_rust
         .save(&profiles_dir)
         .map_err(|e| format!("Failed to save profile: {}", e))?;
@@ -277,7 +280,10 @@ pub async fn load_shipping_routes(app: AppHandle) -> Result<Vec<ShippingRoute>, 
 }
 
 #[tauri::command]
-pub async fn save_shipping_routes(app: AppHandle, routes: Vec<ShippingRoute>) -> Result<(), String> {
+pub async fn save_shipping_routes(
+    app: AppHandle,
+    routes: Vec<ShippingRoute>,
+) -> Result<(), String> {
     let dir = get_app_data_dir(&app)?;
     crate::shipping::save_routes(&dir, &routes).map_err(|e| format!("Failed to save routes: {}", e))
 }
@@ -367,6 +373,14 @@ pub async fn test_alert(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+/// Open orders and order slots per character, from the last check.
+#[tauri::command]
+pub async fn get_order_slots(
+    slots: State<'_, crate::poller::SlotList>,
+) -> Result<Vec<crate::slots::OrderSlots>, String> {
+    Ok(slots.read().await.clone())
+}
+
 #[tauri::command]
 pub async fn get_watch_list(
     list: State<'_, crate::poller::WatchList>,
@@ -394,7 +408,10 @@ pub async fn open_market_in_game(
         .map_err(|e| e.to_string())?;
     services
         .esi
-        .post_empty(&format!("/ui/openwindow/marketdetails/?type_id={type_id}"), &token)
+        .post_empty(
+            &format!("/ui/openwindow/marketdetails/?type_id={type_id}"),
+            &token,
+        )
         .await
         .map_err(|e| e.to_string())
 }
@@ -442,7 +459,10 @@ pub async fn load_trade_skills(
         .map_err(|e| e.to_string())?;
     let skills: Skills = services
         .esi
-        .get(&format!("/characters/{}/skills/", c.character_id), Some(&token))
+        .get(
+            &format!("/characters/{}/skills/", c.character_id),
+            Some(&token),
+        )
         .await
         .map_err(|e| e.to_string())?;
     let level = |id: i64| {
@@ -501,7 +521,8 @@ pub async fn analyze_export(
     let location = market.sell_location_id;
     let (standings, standings_error) =
         if profile.auto_standings && profile.char_id > 0 && location >= 0 {
-            match crate::standings::for_location(&services, profile.char_id as i64, location).await {
+            match crate::standings::for_location(&services, profile.char_id as i64, location).await
+            {
                 Ok(s) => (Some(s), None),
                 Err(e) => (None, Some(e.to_string())),
             }
@@ -595,12 +616,15 @@ async fn ship_list_snapshot(
                 jita.insert(*t, sell);
             }
             if sell > 0.0 {
-                quotes.entry(*t).or_default().push(crate::relocate::MarketQuote {
-                    location_id: *m,
-                    location_name: place.0.clone(),
-                    system_id: place.1,
-                    best_sell: sell,
-                });
+                quotes
+                    .entry(*t)
+                    .or_default()
+                    .push(crate::relocate::MarketQuote {
+                        location_id: *m,
+                        location_name: place.0.clone(),
+                        system_id: place.1,
+                        best_sell: sell,
+                    });
             }
         }
     }
@@ -704,7 +728,10 @@ pub async fn load_ship_list_settings(app: AppHandle) -> Result<ShipListSettings,
 }
 
 #[tauri::command]
-pub async fn save_ship_list_settings(app: AppHandle, settings: ShipListSettings) -> Result<(), String> {
+pub async fn save_ship_list_settings(
+    app: AppHandle,
+    settings: ShipListSettings,
+) -> Result<(), String> {
     let path = get_app_data_dir(&app)?.join("ship_list_settings.json");
     let json = serde_json::to_string_pretty(&settings).map_err(|e| e.to_string())?;
     std::fs::write(path, json).map_err(|e| e.to_string())
@@ -716,7 +743,10 @@ pub async fn location_info(
     location_id: i64,
     services: State<'_, Arc<MarketServices>>,
 ) -> Result<crate::shipping::RouteEnd, String> {
-    let s = services.location(location_id).await.map_err(|e| e.to_string())?;
+    let s = services
+        .location(location_id)
+        .await
+        .map_err(|e| e.to_string())?;
     Ok(crate::shipping::RouteEnd {
         location_id,
         name: s.name,

@@ -63,6 +63,14 @@ pub fn overbid(top_buy: f64) -> Option<f64> {
     Some(from_cents(ceil_to_tick(c + 1)))
 }
 
+/// Lowest valid order price at or above `price`.
+pub fn at_least(price: f64) -> f64 {
+    if price <= 0.0 || !price.is_finite() {
+        return price;
+    }
+    from_cents(ceil_to_tick((price * 100.0).ceil() as i64))
+}
+
 /// Price as you'd type it into the EVE client (no separators).
 pub fn format_order_price(price: f64) -> String {
     let s = format!("{price:.2}");

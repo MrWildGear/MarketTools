@@ -1,4 +1,6 @@
 mod alerts;
+mod analysis;
+mod assets;
 mod commands;
 mod contracts;
 mod esi;
@@ -6,26 +8,25 @@ mod file_watcher;
 mod firesale;
 mod market_parser;
 mod market_source;
+mod pip;
 mod poller;
 mod pricing;
-mod sales;
 mod profile;
-mod settings;
-mod shipping;
-mod standings;
-mod pip;
-mod analysis;
 mod relocate;
-mod assets;
+mod sales;
+mod settings;
 mod shiplist;
+mod shipping;
+mod slots;
+mod standings;
 mod watch;
 
+use crate::profile::Profile;
+use crate::settings::AppSettings;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tauri::Manager;
 use tokio::sync::RwLock;
-use crate::settings::AppSettings;
-use crate::profile::Profile;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -42,7 +43,10 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .setup(|app| {
             // Get default log directory
-            let app_data_dir = app.path().app_data_dir().expect("Failed to get app data directory");
+            let app_data_dir = app
+                .path()
+                .app_data_dir()
+                .expect("Failed to get app data directory");
             let log_dir = AppSettings::load(&app_data_dir)
                 .ok()
                 .and_then(|s| s.log_dir)
@@ -58,7 +62,7 @@ pub fn run() {
                 .expect("Failed to get app data directory");
             let default_profile = Profile::default("Default".to_string());
             let current_profile_arc = Arc::new(RwLock::new(default_profile));
-            
+
             // Load the selected profile from settings if available
             if let Ok(settings) = AppSettings::load(&profiles_dir) {
                 if let Ok(profile) = Profile::load(&profiles_dir, &settings.selected_profile) {
@@ -76,11 +80,14 @@ pub fn run() {
             // Order and contract alerts
             let watch_list: poller::WatchList = Default::default();
             app.manage(watch_list.clone());
+            let slot_list: poller::SlotList = Default::default();
+            app.manage(slot_list.clone());
             let poller = poller::Poller::new(
                 app.handle().clone(),
                 services.clone(),
                 profiles_dir.clone(),
                 watch_list,
+                slot_list,
             );
             tauri::async_runtime::spawn(poller.run());
             app.manage(services);
@@ -162,6 +169,7 @@ pub fn run() {
             commands::load_alert_log,
             commands::test_alert,
             commands::get_watch_list,
+            commands::get_order_slots,
             commands::open_market_in_game,
             commands::load_trade_skills,
             commands::toggle_price_popup,
@@ -254,18 +262,19 @@ fn restore_window_state(window: &tauri::WebviewWindow, app_data_dir: &PathBuf) {
 
 fn save_window_state(window: &tauri::WebviewWindow, app: &tauri::AppHandle) {
     if let Ok(app_data_dir) = app.path().app_data_dir() {
-        let mut settings = AppSettings::load(&app_data_dir).unwrap_or_else(|_| AppSettings::default());
-        
+        let mut settings =
+            AppSettings::load(&app_data_dir).unwrap_or_else(|_| AppSettings::default());
+
         if let Ok(pos) = window.outer_position() {
             settings.window_x = Some(pos.x);
             settings.window_y = Some(pos.y);
         }
-        
+
         if let Ok(size) = window.outer_size() {
             settings.window_width = Some(size.width);
             settings.window_height = Some(size.height);
         }
-        
+
         let _ = settings.save(&app_data_dir);
     }
 }

@@ -6,19 +6,19 @@ use crate::alerts::{self, format_isk, Alert, AlertKind, AlertSettings};
 use crate::contracts::{Contract, ContractEvent, ContractSnapshot};
 use crate::esi::auth::Character;
 use crate::market_source::{MarketServices, JITA_4_4};
-use crate::sales::{trade_message, HistoryOrder, Order, OrderEvent, OrderSnapshot};
 use crate::relocate;
+use crate::sales::{trade_message, HistoryOrder, Order, OrderEvent, OrderSnapshot};
 use crate::watch::{self, Standing, WatchState, WatchedOrder};
-use std::collections::HashSet;
-use tokio::sync::RwLock;
 use anyhow::Result;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter};
+use tokio::sync::RwLock;
 
 const POLL_EVERY: Duration = Duration::from_secs(60);
 
@@ -72,12 +72,16 @@ struct MarketPrice {
 /// Latest watch list, shared with the `get_watch_list` command.
 pub type WatchList = Arc<RwLock<Vec<WatchedOrder>>>;
 
+/// Order slot use per character, shared with the `get_order_slots` command.
+pub type SlotList = Arc<RwLock<Vec<crate::slots::OrderSlots>>>;
+
 pub struct Poller {
     app: AppHandle,
     services: Arc<MarketServices>,
     dir: PathBuf,
     http: reqwest::Client,
     watch_list: WatchList,
+    slot_list: SlotList,
 }
 
 impl Poller {
@@ -86,6 +90,7 @@ impl Poller {
         services: Arc<MarketServices>,
         dir: PathBuf,
         watch_list: WatchList,
+        slot_list: SlotList,
     ) -> Self {
         Self {
             app,
@@ -93,18 +98,29 @@ impl Poller {
             dir,
             http: reqwest::Client::new(),
             watch_list,
+            slot_list,
         }
     }
 
     pub async fn run(self) {
+        let mut slot_tracker = crate::slots::SlotTracker::default();
         loop {
             let settings = AlertSettings::load(&self.dir);
             let mut all_orders: Vec<(Character, Vec<Order>)> = Vec::new();
+            let mut slots = Vec::new();
             for character in self.services.auth.characters().await {
                 // Orders are always read: the watch list needs them even when
                 // sale alerts are off (dispatch filters the alerts).
                 match self.poll_orders(&character).await {
-                    Ok(orders) => all_orders.push((character.clone(), orders)),
+                    Ok(orders) => {
+                        if let Some(s) = self
+                            .check_slots(&character, orders.len() as u32, &mut slot_tracker)
+                            .await
+                        {
+                            slots.push(s);
+                        }
+                        all_orders.push((character.clone(), orders));
+                    }
                     Err(e) => self.report_error(&character, "orders", e),
                 }
                 if settings.contracts {
@@ -116,14 +132,71 @@ impl Poller {
             if !all_orders.is_empty() {
                 self.update_watch_list(&all_orders).await;
             }
+            *self.slot_list.write().await = slots.clone();
+            self.app.emit("order-slots", &slots).ok();
             tokio::time::sleep(POLL_EVERY).await;
         }
+    }
+
+    /// Slot use from the character's trade skills; alerts when slots free up.
+    /// None if the skills can't be read (then no slot alerts for them).
+    async fn check_slots(
+        &self,
+        c: &Character,
+        used: u32,
+        tracker: &mut crate::slots::SlotTracker,
+    ) -> Option<crate::slots::OrderSlots> {
+        #[derive(Deserialize)]
+        struct Skill {
+            skill_id: i64,
+            active_skill_level: u8,
+        }
+        #[derive(Deserialize)]
+        struct Skills {
+            skills: Vec<Skill>,
+        }
+        let token = self.services.auth.access_token(c.character_id).await.ok()?;
+        let skills: Skills = match self
+            .services
+            .esi
+            .get(
+                &format!("/characters/{}/skills/", c.character_id),
+                Some(&token),
+            )
+            .await
+        {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("Order slots for {}: {e:#}", c.name);
+                return None;
+            }
+        };
+        let max = crate::slots::max_orders(|id| {
+            skills
+                .skills
+                .iter()
+                .find(|s| s.skill_id == id)
+                .map_or(0, |s| s.active_skill_level)
+        });
+        if let Some(opened) = tracker.update(c.character_id, used) {
+            let (title, body) = crate::slots::slot_message(opened, used, max);
+            self.send(Alert::new(AlertKind::OrderSlotOpen, &c.name, title, body))
+                .await;
+        }
+        Some(crate::slots::OrderSlots {
+            character_name: c.name.clone(),
+            used,
+            max,
+        })
     }
 
     fn report_error(&self, c: &Character, what: &str, e: anyhow::Error) {
         eprintln!("Polling {what} for {} failed: {e:#}", c.name);
         self.app
-            .emit("status-update", format!("{} {what} check failed: {e}", c.name))
+            .emit(
+                "status-update",
+                format!("{} {what} check failed: {e}", c.name),
+            )
             .ok();
     }
 
@@ -134,10 +207,7 @@ impl Poller {
     /// The profile selected in the app (as last loaded or saved).
     async fn current_profile(&self) -> crate::profile::Profile {
         use tauri::Manager;
-        match self
-            .app
-            .try_state::<Arc<RwLock<crate::profile::Profile>>>()
-        {
+        match self.app.try_state::<Arc<RwLock<crate::profile::Profile>>>() {
             Some(p) => p.read().await.clone(),
             None => crate::profile::Profile::default("Default".into()),
         }
@@ -177,7 +247,10 @@ impl Poller {
         let token = self.services.auth.access_token(c.character_id).await?;
         let esi = &self.services.esi;
         let orders: Vec<Order> = esi
-            .get(&format!("/characters/{}/orders/", c.character_id), Some(&token))
+            .get(
+                &format!("/characters/{}/orders/", c.character_id),
+                Some(&token),
+            )
             .await?;
 
         let path = state_path(&self.dir, &format!("{}_orders.json", c.character_id));
@@ -200,7 +273,11 @@ impl Poller {
 
         for event in events {
             let alert = match event {
-                OrderEvent::Traded { order, quantity, remaining } => {
+                OrderEvent::Traded {
+                    order,
+                    quantity,
+                    remaining,
+                } => {
                     let name = self.type_name(order.type_id).await;
                     let place = self.location_name(Some(order.location_id)).await;
                     let (title, body, filled) =
@@ -310,7 +387,12 @@ impl Poller {
 
         let mut volumes = HashMap::new();
         for t in &all_types {
-            if let Ok(info) = self.services.universe.type_info(&self.services.esi, *t).await {
+            if let Ok(info) = self
+                .services
+                .universe
+                .type_info(&self.services.esi, *t)
+                .await
+            {
                 volumes.insert(*t, info.volume);
             }
         }
@@ -393,7 +475,8 @@ impl Poller {
                         volume: w.volume,
                         jita_sell: w.jita_sell,
                     };
-                    w.relocation = relocate::evaluate(&held, &quotes_for(o.type_id), &routes, &profile);
+                    w.relocation =
+                        relocate::evaluate(&held, &quotes_for(o.type_id), &routes, &profile);
                 }
                 list.push(w);
             }
@@ -421,7 +504,12 @@ impl Poller {
                 .count()
         );
         for w in list.iter().filter(|w| w.error.is_some()) {
-            eprintln!("  {} @ {}: {}", w.type_name, w.location_name, w.error.as_deref().unwrap_or(""));
+            eprintln!(
+                "  {} @ {}: {}",
+                w.type_name,
+                w.location_name,
+                w.error.as_deref().unwrap_or("")
+            );
         }
         *self.watch_list.write().await = list.clone();
         self.app.emit("watch-list", &list).ok();
@@ -453,7 +541,10 @@ impl Poller {
         let esi = &self.services.esi;
         let items: Vec<ContractItem> = esi
             .get(
-                &format!("/characters/{}/contracts/{contract_id}/items/", c.character_id),
+                &format!(
+                    "/characters/{}/contracts/{contract_id}/items/",
+                    c.character_id
+                ),
                 Some(token),
             )
             .await
@@ -511,7 +602,10 @@ impl Poller {
         let list: Vec<Contract> = self
             .services
             .esi
-            .get_all_pages(&format!("/characters/{}/contracts/", c.character_id), Some(&token))
+            .get_all_pages(
+                &format!("/characters/{}/contracts/", c.character_id),
+                Some(&token),
+            )
             .await?;
 
         let path = state_path(&self.dir, &format!("{}_contracts.json", c.character_id));

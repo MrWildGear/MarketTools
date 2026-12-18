@@ -6,7 +6,17 @@ import { Input } from './ui/input';
 import { Switch } from './ui/switch';
 import { Button } from './ui/button';
 import { Alert, AlertKind, AlertSettings } from '@/lib/types';
-import { Bell, CheckCircle2, FileText, Package, ShoppingCart, TrendingDown, Truck, XCircle } from 'lucide-react';
+import {
+  Bell,
+  CheckCircle2,
+  FileText,
+  Package,
+  ShoppingCart,
+  SquarePlus,
+  TrendingDown,
+  Truck,
+  XCircle,
+} from 'lucide-react';
 import { cn } from '@/lib/utils';
 
 interface AlertsTabProps {
@@ -18,6 +28,7 @@ const ICONS: Record<AlertKind, typeof Bell> = {
   orderFilled: CheckCircle2,
   orderExpired: Package,
   undercut: TrendingDown,
+  orderSlotOpen: SquarePlus,
   contractNew: FileText,
   contractAccepted: FileText,
   contractFinished: Truck,
@@ -83,6 +94,7 @@ export function AlertsTab({ alerts }: AlertsTabProps) {
               {toggle('alert-sound', 'Sound', 'sound')}
               {toggle('alert-undercuts', 'Undercut / outbid', 'undercuts')}
               {toggle('alert-discord', 'Discord', 'discord')}
+              {toggle('alert-slots', 'Order slot opens', 'slots')}
             </div>
             {settings.discord && (
               <div className="space-y-2">

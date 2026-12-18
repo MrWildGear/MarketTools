@@ -177,6 +177,16 @@ pub struct ImportCalc {
     pub margin: f64,
     /// Lowest local sell price that still breaks even after fees.
     pub break_even_sell: f64,
+    /// Profit / landed cost, in percent (what "x% profit on cost" means).
+    pub markup: f64,
+    /// The profile's wanted profit on cost, in percent.
+    pub target_profit: f64,
+    /// Lowest valid sell price that makes the wanted profit after fees.
+    pub target_sell: f64,
+    /// Profit per unit when listed at `target_sell`.
+    pub target_profit_per_unit: f64,
+    /// The local sell price makes at least the wanted profit.
+    pub meets_target: bool,
 }
 
 /// Cost of buying `quantity` units from Jita sell orders, hauling them on
@@ -209,7 +219,24 @@ pub fn calculate_import(
         0.0
     };
 
+    let target_profit = profile.import_target_profit;
+    let target_sell = if fee_rate < 1.0 {
+        pricing::at_least(landed_cost * (1.0 + target_profit / 100.0) / (1.0 - fee_rate))
+    } else {
+        f64::INFINITY
+    };
+    let markup = if local_sell > 0.0 && landed_cost > 0.0 {
+        100.0 * profit_per_unit / landed_cost
+    } else {
+        0.0
+    };
+
     ImportCalc {
+        markup,
+        target_profit,
+        target_sell,
+        target_profit_per_unit: target_sell * (1.0 - fee_rate) - landed_cost,
+        meets_target: local_sell > 0.0 && markup + 1e-9 >= target_profit,
         ship_cost_per_unit,
         ship_cost_total,
         landed_cost,
@@ -390,6 +417,30 @@ mod tests {
             name: String::new(),
             system_id,
         }
+    }
+
+    #[test]
+    fn import_target_profit_on_cost() {
+        let mut p = Profile::default("t".into());
+        p.use_sell_custom_broker = true;
+        p.sell_custom_broker = 0.0;
+        p.sales_tax_base = 0.0;
+        p.accounting = 0;
+        p.import_target_profit = 20.0;
+        let free = ShippingRoute::default();
+        // Landed 1,000; no fees: 20% on cost needs 1,200.
+        let c = calculate_import(1000.0, 1.0, 1250.0, 1.0, &free, &p);
+        assert!((c.target_sell - 1200.0).abs() < 1e-9);
+        assert!((c.markup - 25.0).abs() < 1e-9 && c.meets_target);
+        let c = calculate_import(1000.0, 1.0, 1150.0, 1.0, &free, &p);
+        assert!(!c.meets_target);
+        // Fees are covered: with 10% fees it needs 1,200 / 0.9, rounded up to a valid price.
+        p.sell_custom_broker = 0.1;
+        let fee = crate::pricing::sell_broker_fee(&p) + crate::pricing::sales_tax(&p);
+        let c = calculate_import(1000.0, 1.0, 0.0, 1.0, &free, &p);
+        assert!(c.target_sell >= 1200.0 / (1.0 - fee));
+        assert!(c.target_profit_per_unit >= 200.0 - 1e-6);
+        assert!(!c.meets_target);
     }
 
     #[test]

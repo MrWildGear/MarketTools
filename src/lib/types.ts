@@ -29,6 +29,8 @@ export interface Profile {
   firesaleGap: number;
   /** Suggest moving a sell order when another market nets this many % more. */
   moveMinGain: number;
+  /** Profit wanted on an import, % of landed cost (Jita + shipping), after fees. */
+  importTargetProfit: number;
   /** Use EVE standings toward the trading station's owner (needs charId). */
   autoStandings: boolean;
 }
@@ -117,6 +119,13 @@ export interface ImportCalc {
   profitTotal: number;
   margin: number;
   breakEvenSell: number;
+  /** Profit / landed cost, in percent. */
+  markup: number;
+  targetProfit: number;
+  /** Lowest valid sell price that makes targetProfit after fees. */
+  targetSell: number;
+  targetProfitPerUnit: number;
+  meetsTarget: boolean;
 }
 
 export interface ExportCalc {
@@ -148,6 +157,7 @@ export type AlertKind =
   | 'orderFilled'
   | 'orderExpired'
   | 'undercut'
+  | 'orderSlotOpen'
   | 'contractNew'
   | 'contractAccepted'
   | 'contractFinished'
@@ -171,6 +181,14 @@ export interface AlertSettings {
   sales: boolean;
   contracts: boolean;
   undercuts: boolean;
+  slots: boolean;
+}
+
+/** One character's market order slots (from Trade, Retail, Wholesale, Tycoon). */
+export interface OrderSlots {
+  characterName: string;
+  used: number;
+  max: number;
 }
 
 export type Standing = 'top' | 'tied' | 'beaten' | 'unknown';

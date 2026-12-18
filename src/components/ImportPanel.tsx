@@ -79,6 +79,15 @@ export function ImportPanel({ state, routes }: ImportPanelProps) {
             <span className="text-right">{formatISK(calc.landedCost)}</span>
             <span className="text-muted-foreground">Break-even sell</span>
             <span className="text-right">{formatISK(calc.breakEvenSell)}</span>
+            <span className="font-semibold" title="Set the % in Settings → Trade">
+              Sell for {formatPercent(calc.targetProfit)} on cost
+            </span>
+            <span className="text-right font-semibold">
+              {Number.isFinite(calc.targetSell) ? formatISK(calc.targetSell) : '—'}
+              <span className="ml-1 text-xs font-normal text-muted-foreground">
+                (+{formatISK(calc.targetProfitPerUnit)} / unit)
+              </span>
+            </span>
             {localSell > 0 && (
               <>
                 <span className="font-bold">Profit / unit</span>
@@ -89,7 +98,21 @@ export function ImportPanel({ state, routes }: ImportPanelProps) {
                   )}
                 >
                   {calc.profitPerUnit < 0 ? '−' : ''}
-                  {formatISK(Math.abs(calc.profitPerUnit))} ({formatPercent(calc.margin)})
+                  {formatISK(Math.abs(calc.profitPerUnit))} ({formatPercent(calc.markup)} on cost)
+                </span>
+                <span className="col-span-2">
+                  <span
+                    className={cn(
+                      'block rounded-md px-3 py-1 text-xs font-medium',
+                      calc.meetsTarget
+                        ? 'bg-green-600/10 text-green-600 dark:text-green-400'
+                        : 'bg-orange-500/10 text-orange-600 dark:text-orange-400'
+                    )}
+                  >
+                    {calc.meetsTarget
+                      ? `The market here (${formatISK(localSell)}) beats your ${formatPercent(calc.targetProfit)} target`
+                      : `The market here (${formatISK(localSell)}) is under your ${formatPercent(calc.targetProfit)} target of ${formatISK(calc.targetSell)}`}
+                  </span>
                 </span>
                 <span className="text-muted-foreground">Profit total</span>
                 <span className="text-right">

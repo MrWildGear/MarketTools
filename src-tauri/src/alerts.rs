@@ -18,6 +18,8 @@ pub enum AlertKind {
     OrderExpired,
     /// Someone undercut your sell order or outbid your buy order.
     Undercut,
+    /// A character's open order count dropped, freeing market order slots.
+    OrderSlotOpen,
     /// A contract was assigned to you.
     ContractNew,
     /// A contract you issued was accepted.
@@ -66,6 +68,7 @@ pub struct AlertSettings {
     pub sales: bool,
     pub contracts: bool,
     pub undercuts: bool,
+    pub slots: bool,
 }
 
 impl Default for AlertSettings {
@@ -78,6 +81,7 @@ impl Default for AlertSettings {
             sales: true,
             contracts: true,
             undercuts: true,
+            slots: true,
         }
     }
 }
@@ -101,10 +105,9 @@ impl AlertSettings {
 
     fn wants(&self, kind: AlertKind) -> bool {
         match kind {
-            AlertKind::OrderTraded | AlertKind::OrderFilled | AlertKind::OrderExpired => {
-                self.sales
-            }
+            AlertKind::OrderTraded | AlertKind::OrderFilled | AlertKind::OrderExpired => self.sales,
             AlertKind::Undercut => self.undercuts,
+            AlertKind::OrderSlotOpen => self.slots,
             AlertKind::ContractNew
             | AlertKind::ContractAccepted
             | AlertKind::ContractFinished
@@ -158,10 +161,28 @@ fn append_log(dir: &Path, alert: &Alert) {
     }
 }
 
+const GREEN: u32 = 0x2ECC71;
+const RED: u32 = 0xE74C3C;
+const ORANGE: u32 = 0xE67E22;
+const BLUE: u32 = 0x3498DB;
+const GREY: u32 = 0x95A5A6;
+
+/// Colour of the stripe down the side of a Discord message.
+fn discord_color(kind: AlertKind) -> u32 {
+    match kind {
+        AlertKind::OrderTraded | AlertKind::OrderFilled | AlertKind::OrderSlotOpen => GREEN,
+        AlertKind::Undercut => RED,
+        AlertKind::OrderExpired | AlertKind::ContractFailed => ORANGE,
+        AlertKind::ContractNew | AlertKind::ContractAccepted | AlertKind::ContractFinished => BLUE,
+        AlertKind::Test => GREY,
+    }
+}
+
 async fn post_discord(http: &reqwest::Client, webhook: &str, alert: &Alert) -> anyhow::Result<()> {
     let body = serde_json::json!({
         "username": "Market Toolbox",
         "embeds": [{
+            "color": discord_color(alert.kind),
             "title": alert.title,
             "description": alert.body,
             "footer": { "text": alert.character_name },
@@ -237,5 +258,13 @@ mod tests {
         assert!(s.wants(AlertKind::OrderTraded));
         assert!(!s.wants(AlertKind::ContractNew));
         assert!(s.wants(AlertKind::Test));
+    }
+
+    #[test]
+    fn discord_colors() {
+        assert_eq!(discord_color(AlertKind::OrderTraded), GREEN);
+        assert_eq!(discord_color(AlertKind::OrderFilled), GREEN);
+        assert_eq!(discord_color(AlertKind::OrderSlotOpen), GREEN);
+        assert_eq!(discord_color(AlertKind::Undercut), RED);
     }
 }

@@ -31,6 +31,10 @@ pub struct Profile {
     /// least this many percent more there (after fees and shipping).
     #[serde(default = "default_move_min_gain")]
     pub move_min_gain: f64,
+    /// Profit wanted on an import, in percent of the landed cost (Jita price
+    /// plus shipping), after broker fee and sales tax.
+    #[serde(default = "default_import_target_profit")]
+    pub import_target_profit: f64,
     /// Use your EVE standings toward the trading station's owner for the
     /// broker fee (needs `char_id` linked to a logged-in character).
     #[serde(default)]
@@ -39,6 +43,10 @@ pub struct Profile {
 
 pub fn default_move_min_gain() -> f64 {
     5.0
+}
+
+pub fn default_import_target_profit() -> f64 {
+    20.0
 }
 
 pub fn default_firesale_gap() -> f64 {
@@ -74,6 +82,7 @@ impl Profile {
             sales_tax_base: default_sales_tax_base(),
             firesale_gap: default_firesale_gap(),
             move_min_gain: default_move_min_gain(),
+            import_target_profit: default_import_target_profit(),
             auto_standings: false,
         }
     }

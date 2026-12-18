@@ -4,7 +4,7 @@ import { listen } from '@tauri-apps/api/event';
 import { writeText } from '@tauri-apps/plugin-clipboard-manager';
 import { Card, CardContent, CardHeader, CardTitle } from './ui/card';
 import { Button } from './ui/button';
-import { JitaCompare, Relocation, Standing, WatchedOrder } from '@/lib/types';
+import { JitaCompare, Relocation, OrderSlots, Standing, WatchedOrder } from '@/lib/types';
 import { formatISK, formatOrderPrice, displayOrderPrice, signedPct } from '@/lib/calculations';
 import { cn, groupBy } from '@/lib/utils';
 import { Check, ChevronDown, ChevronRight, Copy, ExternalLink } from 'lucide-react';
@@ -69,12 +69,16 @@ export function WatchTab() {
   const [copied, setCopied] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [collapsed, setCollapsed] = useState<Set<string>>(loadCollapsed);
+  const [slots, setSlots] = useState<OrderSlots[]>([]);
 
   useEffect(() => {
     invoke<WatchedOrder[]>('get_watch_list').then(setList).catch(console.error);
+    invoke<OrderSlots[]>('get_order_slots').then(setSlots).catch(console.error);
     const unlisten = listen<WatchedOrder[]>('watch-list', (e) => setList(e.payload));
+    const unlistenSlots = listen<OrderSlots[]>('order-slots', (e) => setSlots(e.payload));
     return () => {
       unlisten.then((fn) => fn());
+      unlistenSlots.then((fn) => fn());
     };
   }, []);
 
@@ -155,12 +159,18 @@ export function WatchTab() {
               {characters.map(([character, orders]) => {
                 const cKey = `c:${character}`;
                 const open = !collapsed.has(cKey);
+                const s = slots.find((x) => x.characterName === character);
                 return (
                   <div key={character} className="rounded-md border">
                     <GroupHeader
                       open={open}
                       onToggle={() => toggle(cKey)}
-                      title={character}
+                      title={
+                        <>
+                          {character}
+                          {s && <SlotBadge used={s.used} max={s.max} />}
+                        </>
+                      }
                       summary={summarize(orders)}
                       className="bg-muted/40 px-3 py-2 font-semibold"
                     />
@@ -215,7 +225,7 @@ export function WatchTab() {
 interface GroupHeaderProps {
   open: boolean;
   onToggle: () => void;
-  title: string;
+  title: React.ReactNode;
   summary: Summary;
   className?: string;
 }
@@ -233,6 +243,26 @@ function GroupHeader({ open, onToggle, title, summary, className }: GroupHeaderP
       </span>
       <SummaryText s={summary} />
     </button>
+  );
+}
+
+/** "12 / 77 slots", amber when 3 or fewer are free, red when full. */
+function SlotBadge({ used, max }: { used: number; max: number }) {
+  const free = max - used;
+  return (
+    <span
+      className={cn(
+        'ml-2 rounded border px-1.5 text-xs font-normal',
+        free <= 0
+          ? 'border-red-500 text-red-600 dark:text-red-400'
+          : free <= 3
+            ? 'border-orange-500 text-orange-600 dark:text-orange-400'
+            : 'text-muted-foreground'
+      )}
+      title={`${free} free of ${max} order slots (from Trade, Retail, Wholesale and Tycoon)`}
+    >
+      {used} / {max} slots
+    </span>
   );
 }
 

@@ -29,6 +29,7 @@ export function TradeSettingsTab({
       sellCustomBroker: 0.01,
       firesaleGap: 0.2,
       moveMinGain: 5,
+      importTargetProfit: 20,
     });
   };
 
@@ -83,6 +84,31 @@ export function TradeSettingsTab({
             Compared after broker fee, sales tax and shipping, on the My Orders tab. The broker fee
             already paid on the current order is not refunded, so keeping it only costs sales tax.
             Takes effect after you save the profile.
+          </p>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Import from Jita</CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-2">
+          <Label htmlFor="import-target-profit">Profit wanted on cost</Label>
+          <div className="flex items-center gap-2">
+            <Input
+              id="import-target-profit"
+              type="number"
+              min="0"
+              step="1"
+              value={profile.importTargetProfit}
+              onChange={(e) => updateField('importTargetProfit', parseFloat(e.target.value) || 0)}
+              className="w-20"
+            />
+            <Label>%</Label>
+          </div>
+          <p className="text-xs text-muted-foreground">
+            Cost is the Jita sell price plus shipping. The Overview's Shipping card shows the lowest
+            sell price that still leaves this much profit after broker fee and sales tax.
           </p>
         </CardContent>
       </Card>

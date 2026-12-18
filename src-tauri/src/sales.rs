@@ -43,7 +43,11 @@ pub struct OrderSnapshot {
 #[derive(Debug, Clone, PartialEq)]
 pub enum OrderEvent {
     /// `quantity` units traded; `remaining` left on the order.
-    Traded { order: Order, quantity: i64, remaining: i64 },
+    Traded {
+        order: Order,
+        quantity: i64,
+        remaining: i64,
+    },
     /// Order expired with stock left.
     Expired { order: Order },
     /// Order is gone and history never told us why.
@@ -68,8 +72,7 @@ impl OrderSnapshot {
         history: &HashMap<i64, HistoryOrder>,
         now: u64,
     ) -> Vec<OrderEvent> {
-        let current: HashMap<i64, Order> =
-            current.into_iter().map(|o| (o.order_id, o)).collect();
+        let current: HashMap<i64, Order> = current.into_iter().map(|o| (o.order_id, o)).collect();
         let mut events = Vec::new();
 
         if !self.initialized {
@@ -167,9 +170,11 @@ pub fn trade_message(
         };
         (title, format!("{value}\n{progress}\n{place}"), true)
     } else {
+        // Out of what was still listed before this trade.
+        let before = quantity + remaining;
         (
-            format!("{verb} {quantity} of {total}× {item}"),
-            format!("{value}\n{done} of {total} {done_word}, {remaining} left\n{place}"),
+            format!("{verb} {quantity} of {before}× {item}"),
+            format!("{value}\n{remaining} of {total} left ({done} {done_word})\n{place}"),
             false,
         )
     }
@@ -220,7 +225,11 @@ mod tests {
         let e = s.diff(vec![order(1, 7)], &HashMap::new(), 60);
         assert_eq!(
             e,
-            vec![OrderEvent::Traded { order: order(1, 7), quantity: 3, remaining: 7 }]
+            vec![OrderEvent::Traded {
+                order: order(1, 7),
+                quantity: 3,
+                remaining: 7
+            }]
         );
         assert!(s.diff(vec![order(1, 7)], &HashMap::new(), 120).is_empty());
     }
@@ -233,7 +242,11 @@ mod tests {
         let e = s.diff(vec![], &hist(1, 0, "expired"), 120);
         assert_eq!(
             e,
-            vec![OrderEvent::Traded { order: order(1, 4), quantity: 4, remaining: 0 }]
+            vec![OrderEvent::Traded {
+                order: order(1, 4),
+                quantity: 4,
+                remaining: 0
+            }]
         );
         assert!(!s.has_pending());
     }
@@ -261,7 +274,11 @@ mod tests {
         let isk = |v: f64| format!("{v}");
         let (t, b, f) = trade_message(&order(1, 7), 3, 7, "X", "Jita", isk);
         assert_eq!(t, "Sold 3 of 10× X");
-        assert!(b.contains("3 of 10 sold, 7 left"));
+        assert!(b.contains("7 of 10 left (3 sold)"));
+        // A later trade counts against what was left, not the whole stack.
+        let (t, b, _) = trade_message(&order(1, 4), 3, 4, "X", "Jita", isk);
+        assert_eq!(t, "Sold 3 of 7× X");
+        assert!(b.contains("4 of 10 left (6 sold)"));
         assert!(!f);
         let (t, b, f) = trade_message(&order(1, 4), 4, 0, "X", "Jita", isk);
         assert_eq!(t, "Sold out: 10× X");

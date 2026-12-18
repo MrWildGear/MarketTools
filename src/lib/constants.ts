@@ -30,6 +30,7 @@ export function getDefaultProfile() {
     salesTaxBase: 7.5,
     firesaleGap: 0.2,
     moveMinGain: 5,
+    importTargetProfit: 20,
     autoStandings: false,
   };
 }
