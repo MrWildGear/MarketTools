@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc;
 use std::time::Duration;
+use crate::commands::SharedExport;
 use crate::market_source::{self, MarketServices};
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::RwLock;
@@ -15,6 +16,7 @@ pub async fn watch_market_logs(
     log_dir: Arc<RwLock<PathBuf>>,
     current_profile: Arc<RwLock<Profile>>,
     restart: Arc<tokio::sync::Notify>,
+    last_export: SharedExport,
 ) {
     loop {
         let current_dir = log_dir.read().await.clone();
@@ -101,8 +103,16 @@ pub async fn watch_market_logs(
                                     {
                                         let item_name_clone = item_name.clone();
                                         market_data.item_name = item_name;
-                                        app.emit("market-data", &market_data).ok();
-                                        spawn_reference_fetch(&app, market_data.type_id as i64);
+                                        let type_id = market_data.type_id as i64;
+                                        {
+                                            let mut last = last_export.write().await;
+                                            if last.reference.as_ref().is_some_and(|r| r.type_id != type_id) {
+                                                last.reference = None;
+                                            }
+                                            last.market = Some(market_data);
+                                        }
+                                        app.emit("export-updated", ()).ok();
+                                        spawn_reference_fetch(&app, type_id, last_export.clone());
                                         app.emit("status-update", format!("Processed: {}", item_name_clone))
                                             .ok();
                                     }
@@ -123,9 +133,9 @@ pub async fn watch_market_logs(
     }
 }
 
-/// Fetch Jita prices and item volume in the background and emit them as
-/// `reference-prices` once they arrive (the export is shown immediately).
-fn spawn_reference_fetch(app: &AppHandle, type_id: i64) {
+/// Fetch Jita prices and item volume in the background, store them with the
+/// export and emit `export-updated` again (the export is shown immediately).
+fn spawn_reference_fetch(app: &AppHandle, type_id: i64, last_export: SharedExport) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let services = app.state::<Arc<MarketServices>>().inner().clone();
@@ -133,6 +143,15 @@ fn spawn_reference_fetch(app: &AppHandle, type_id: i64) {
         for e in &refs.errors {
             eprintln!("{e}");
         }
-        app.emit("reference-prices", &refs).ok();
+        {
+            let mut last = last_export.write().await;
+            // A newer export of another item may have arrived meanwhile.
+            if last.market.as_ref().is_some_and(|m| m.type_id as i64 == type_id) {
+                last.reference = Some(refs);
+            } else {
+                return;
+            }
+        }
+        app.emit("export-updated", ()).ok();
     });
 }

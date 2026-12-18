@@ -25,6 +25,35 @@ pub struct ShippingRoute {
     pub is_default: bool,
 }
 
+/// Why a route was picked for a location.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RouteSource {
+    /// The route lists the location as a destination.
+    Destination,
+    /// No route lists it; this is the default route.
+    Default,
+    /// Chosen by hand in the UI.
+    Manual,
+}
+
+/// The route that lists `location_id` as a destination, else the default route.
+pub fn route_for_location(
+    routes: &[ShippingRoute],
+    location_id: i64,
+) -> Option<(&ShippingRoute, RouteSource)> {
+    routes
+        .iter()
+        .find(|r| r.destination_ids.contains(&location_id))
+        .map(|r| (r, RouteSource::Destination))
+        .or_else(|| {
+            routes
+                .iter()
+                .find(|r| r.is_default)
+                .map(|r| (r, RouteSource::Default))
+        })
+}
+
 fn routes_path(app_data_dir: &Path) -> std::path::PathBuf {
     app_data_dir.join("shipping_routes.json")
 }

@@ -1,98 +1,27 @@
-import { useEffect, useState } from 'react';
-import { invoke } from '@tauri-apps/api/core';
 import { Card, CardContent, CardHeader, CardTitle } from './ui/card';
 import { Input } from './ui/input';
 import { Label } from './ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from './ui/select';
-import { ExportCalc, ImportCalc, MarketData, Profile, ReferencePrices, ShippingRoute } from '@/lib/types';
+import { ExportCalc, ShippingRoute } from '@/lib/types';
+import type { ExportAnalysisState } from '@/lib/useExportAnalysis';
 import { formatISK, formatPercent } from '@/lib/calculations';
-import { routeForLocation } from '@/lib/useShippingRoutes';
 import { cn } from '@/lib/utils';
 
 interface ImportPanelProps {
-  marketData: MarketData;
-  reference: ReferencePrices | null;
+  state: ExportAnalysisState;
   routes: ShippingRoute[];
-  profile: Profile;
-  /** Fees in Jita (your Trade Settings, without station standings). */
-  jitaProfile: Profile;
-  /** Price you would list at locally. */
-  localSell: number;
-  /** Reports the landed cost per unit (-1 when unknown). */
-  onLandedCost: (cost: number) => void;
 }
 
-/** "Is it worth buying this in Jita and hauling it here?" */
-export function ImportPanel({
-  marketData,
-  reference,
-  routes,
-  profile,
-  jitaProfile,
-  localSell,
-  onLandedCost,
-}: ImportPanelProps) {
-  const [exportCalc, setExportCalc] = useState<ExportCalc | null>(null);
-  const [manualRoute, setManualRoute] = useState<string | null>(null);
-  const [quantity, setQuantity] = useState(1);
-  const [calc, setCalc] = useState<ImportCalc | null>(null);
-
-  const autoRoute = routeForLocation(routes, marketData.sellLocationId);
-  const route =
-    (manualRoute !== null ? routes.find((r) => r.name === manualRoute) : undefined) ?? autoRoute;
-
-  const jitaSell = reference?.jita?.bestSell ?? -1;
-  const volume = reference?.volume ?? null;
-  const jitaBuy = reference?.jita?.bestBuy ?? -1;
-  const inJita = marketData.sellLocationId === JITA_STATION_ID;
-
-  useEffect(() => {
-    if (!route || inJita || jitaSell <= 0 || localSell <= 0 || volume === null) {
-      setExportCalc(null);
-      return;
-    }
-    let cancelled = false;
-    invoke<ExportCalc>('calculate_export', {
-      localSell,
-      jitaSell,
-      jitaBuy,
-      volume,
-      quantity: Math.max(1, quantity),
-      route,
-      localProfile: profile,
-      jitaProfile,
-    })
-      .then((c) => !cancelled && setExportCalc(c.valid ? c : null))
-      .catch(console.error);
-    return () => {
-      cancelled = true;
-    };
-  }, [route, inJita, jitaSell, jitaBuy, volume, localSell, quantity, profile, jitaProfile]);
-
-  useEffect(() => {
-    if (!route || jitaSell <= 0 || volume === null) {
-      setCalc(null);
-      return;
-    }
-    let cancelled = false;
-    invoke<ImportCalc>('calculate_import', {
-      jitaSell,
-      volume,
-      localSell,
-      quantity: Math.max(1, quantity),
-      route,
-      profile,
-    })
-      .then((c) => !cancelled && setCalc(c))
-      .catch(console.error);
-    return () => {
-      cancelled = true;
-    };
-  }, [route, jitaSell, volume, localSell, quantity, profile]);
-
-  useEffect(() => {
-    onLandedCost(calc ? calc.landedCost : -1);
-  }, [calc, onLandedCost]);
+/** Shipping numbers from the analysis, with the route and quantity controls. */
+export function ImportPanel({ state, routes }: ImportPanelProps) {
+  const { analysis, setRouteOverride, quantity, setQuantity } = state;
+  const route = analysis?.route ?? null;
+  const calc = analysis?.import ?? null;
+  const exportCalc = analysis?.export ?? null;
+  const volume = analysis?.reference?.volume ?? null;
+  const localSell = analysis?.suggestedSell ?? -1;
+  const label = (r: ShippingRoute) =>
+    r.name === route?.name && route.source !== 'manual' ? ` (${route.source === 'default' ? 'default' : 'auto'})` : '';
 
   if (routes.length === 0) {
     return null;
@@ -107,10 +36,7 @@ export function ImportPanel({
         <div className="grid grid-cols-2 gap-4">
           <div className="space-y-1">
             <Label>Route</Label>
-            <Select
-              value={route?.name ?? ''}
-              onValueChange={(v) => setManualRoute(v)}
-            >
+            <Select value={route?.name ?? ''} onValueChange={(v) => setRouteOverride(v)}>
               <SelectTrigger>
                 <SelectValue placeholder="No route for this location" />
               </SelectTrigger>
@@ -118,11 +44,7 @@ export function ImportPanel({
                 {routes.map((r) => (
                   <SelectItem key={r.name} value={r.name}>
                     {r.name}
-                    {r === autoRoute
-                      ? r.destinationIds.includes(marketData.sellLocationId)
-                        ? ' (auto)'
-                        : ' (default)'
-                      : ''}
+                    {label(r)}
                   </SelectItem>
                 ))}
               </SelectContent>
@@ -184,8 +106,6 @@ export function ImportPanel({
     </Card>
   );
 }
-
-const JITA_STATION_ID = 60003760;
 
 function signedISK(v: number): string {
   return `${v < 0 ? '−' : '+'}${formatISK(Math.abs(v))}`;

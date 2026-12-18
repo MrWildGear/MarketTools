@@ -5,13 +5,14 @@ import { Label } from './ui/label';
 import { Input } from './ui/input';
 import { Button } from './ui/button';
 import { Switch } from './ui/switch';
-import { MarketData, ShippingRoute } from '@/lib/types';
+import { ShippingRoute } from '@/lib/types';
 import { Plus, Trash2, MapPin, X } from 'lucide-react';
 
 interface ShippingTabProps {
   routes: ShippingRoute[];
   onRoutesChange: (routes: ShippingRoute[]) => void;
-  marketData: MarketData | null;
+  /** Station of the last export's best sell, -1 if none. */
+  currentLocationId: number;
 }
 
 const newRoute = (): ShippingRoute => ({
@@ -24,7 +25,7 @@ const newRoute = (): ShippingRoute => ({
   isDefault: false,
 });
 
-export function ShippingTab({ routes, onRoutesChange, marketData }: ShippingTabProps) {
+export function ShippingTab({ routes, onRoutesChange, currentLocationId }: ShippingTabProps) {
   const [error, setError] = useState<string | null>(null);
 
   const update = (index: number, patch: Partial<ShippingRoute>) => {
@@ -37,7 +38,7 @@ export function ShippingTab({ routes, onRoutesChange, marketData }: ShippingTabP
   };
 
   const addCurrentLocation = async (index: number) => {
-    const locationId = marketData?.sellLocationId ?? -1;
+    const locationId = currentLocationId;
     if (locationId < 0) return;
     const route = routes[index];
     if (route.destinationIds.includes(locationId)) return;
@@ -156,7 +157,7 @@ export function ShippingTab({ routes, onRoutesChange, marketData }: ShippingTabP
               <Button
                 variant="outline"
                 size="sm"
-                disabled={!marketData || marketData.sellLocationId < 0}
+                disabled={currentLocationId < 0}
                 onClick={() => addCurrentLocation(index)}
               >
                 <MapPin className="mr-2 h-4 w-4" />

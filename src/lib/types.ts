@@ -228,3 +228,26 @@ export interface PipData {
   jitaSell: number;
   jitaBuy: number;
 }
+
+export type RouteSource = 'destination' | 'default' | 'manual';
+
+export interface RouteChoice {
+  name: string;
+  source: RouteSource;
+}
+
+/** Everything the Overview shows for the last export (analysis::analyze). */
+export interface ExportAnalysis {
+  market: MarketData;
+  reference: ReferencePrices | null;
+  /** Sell listing price, already skipping a flagged dump; -1 if none. */
+  suggestedSell: number;
+  suggestedBuy: number;
+  firesale: FiresaleFlags;
+  trade: CalculatedData | null;
+  route: RouteChoice | null;
+  import: ImportCalc | null;
+  export: ExportCalc | null;
+  standings: LocationStandings | null;
+  standingsError: string | null;
+}

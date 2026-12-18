@@ -14,6 +14,7 @@ mod settings;
 mod shipping;
 mod standings;
 mod pip;
+mod analysis;
 mod watch;
 
 use std::path::PathBuf;
@@ -80,6 +81,8 @@ pub fn run() {
             );
             tauri::async_runtime::spawn(poller.run());
             app.manage(services);
+            let last_export: commands::SharedExport = Default::default();
+            app.manage(last_export.clone());
 
             // Initialize file watcher
             let app_handle = app.handle().clone();
@@ -92,6 +95,7 @@ pub fn run() {
                     log_dir_for_watcher,
                     profile_for_watcher,
                     restart_for_watcher,
+                    last_export,
                 )
                 .await;
             });
@@ -142,14 +146,10 @@ pub fn run() {
             commands::select_log_path,
             commands::load_settings,
             commands::save_settings,
-            commands::calculate_trade,
             commands::load_shipping_routes,
             commands::save_shipping_routes,
-            commands::calculate_import,
-            commands::calculate_export,
             commands::compare_orders_with_jita,
             commands::location_name,
-            commands::detect_firesale,
             commands::list_characters,
             commands::esi_login,
             commands::esi_logout,
@@ -160,8 +160,8 @@ pub fn run() {
             commands::get_watch_list,
             commands::open_market_in_game,
             commands::load_trade_skills,
-            commands::location_standings,
             commands::toggle_price_popup,
+            commands::analyze_export,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

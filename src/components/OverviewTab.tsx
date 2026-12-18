@@ -1,24 +1,21 @@
-import { useMemo, useEffect, useRef, useState } from 'react';
-import { emit, listen } from '@tauri-apps/api/event';
+import { useMemo } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { Card, CardContent, CardHeader, CardTitle } from './ui/card';
 import { Separator } from './ui/separator';
 import { RadioGroup, RadioGroupItem } from './ui/radio-group';
 import { Label } from './ui/label';
 import { Switch } from './ui/switch';
-import { AutoCopyMode, CalculatedData, FiresaleFlags, MarketData, PipData, Profile, ReferencePrices, ShippingRoute } from '@/lib/types';
+import { AutoCopyMode, Profile, ShippingRoute } from '@/lib/types';
+import type { ExportAnalysisState } from '@/lib/useExportAnalysis';
 import { FiresaleBanner } from './FiresaleBanner';
 import { ImportPanel } from './ImportPanel';
-import { useStationProfile } from '@/lib/useStationProfile';
 import { formatISK, formatPercent, formatOrderPrice, displayOrderPrice, formatQuantity } from '@/lib/calculations';
 import { cn } from '@/lib/utils';
 import { Copy, Check, ExternalLink } from 'lucide-react';
-import { writeText } from '@tauri-apps/plugin-clipboard-manager';
 import { Button } from './ui/button';
 
 interface OverviewTabProps {
-  marketData: MarketData | null;
-  reference: ReferencePrices | null;
+  state: ExportAnalysisState;
   routes: ShippingRoute[];
   profile: Profile;
   autoCopyEnabled: boolean;
@@ -26,105 +23,37 @@ interface OverviewTabProps {
   onAutoCopyChange: (enabled: boolean, mode?: AutoCopyMode) => void;
 }
 
-export function OverviewTab({ 
-  marketData, 
-  reference,
+/** View of the last export's analysis (all numbers come from analyze_export). */
+export function OverviewTab({
+  state,
   routes,
-  profile: baseProfile,
+  profile,
   autoCopyEnabled,
   autoCopyMode,
   onAutoCopyChange,
 }: OverviewTabProps) {
-  // Profile with your real standings toward this station's owner, if enabled.
-  const {
-    profile,
-    standings,
-    error: standingsError,
-  } = useStationProfile(baseProfile, marketData ? marketData.sellLocationId : null);
-  const [copied, setCopied] = useState(false);
-  const [copiedMode, setCopiedMode] = useState<string | null>(null);
+  const { analysis, copy, copiedTag } = state;
+  const marketData = analysis?.market ?? null;
+  const reference = analysis?.reference ?? null;
+  const flags = analysis?.firesale ?? null;
+  const effectiveSell = analysis?.suggestedSell ?? -1;
+  const calculated = analysis?.trade ?? null;
+  const standings = analysis?.standings ?? null;
+  const standingsError = analysis?.standingsError ?? null;
+  const copied = copiedTag !== null;
+  const copiedMode = copiedTag;
 
-  const [calculated, setCalculated] = useState<CalculatedData | null>(null);
-  const [landedCost, setLandedCost] = useState(-1);
-  // Flags are keyed to the export they were computed for, so a new export
-  // never briefly uses the previous item's flags.
-  const [firesale, setFiresale] = useState<{ key: string; flags: FiresaleFlags } | null>(null);
-
-  const exportKey = marketData ? `${marketData.typeId}:${marketData.sellPrice}:${marketData.secondSellPrice}` : '';
-  const flags = firesale && firesale.key === exportKey ? firesale.flags : null;
-  const jitaBuy = reference?.jita?.bestBuy ?? -1;
-
-  useEffect(() => {
-    if (!marketData) return;
-    let cancelled = false;
-    const key = exportKey;
-    invoke<FiresaleFlags>('detect_firesale', {
-      input: {
-        bestSell: marketData.sellPrice,
-        secondSell: marketData.secondSellPrice,
-        jitaBuy,
-        landedCost,
-        gapThreshold: profile.firesaleGap,
-      },
-    })
-      .then((f) => !cancelled && setFiresale({ key, flags: f }))
-      .catch(console.error);
-    return () => {
-      cancelled = true;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [exportKey, jitaBuy, landedCost, profile.firesaleGap]);
-
-  // Sell suggestion: skip a flagged dump and undercut the next real order instead.
-  const effectiveSell = !marketData
-    ? -1
-    : flags?.skipLowest
-      ? flags.suggestedSellSkipping
-      : marketData.suggestedSell;
-
-  useEffect(() => {
-    if (!marketData || effectiveSell < 0 || marketData.suggestedBuy < 0) {
-      setCalculated(null);
-      return;
-    }
-    let cancelled = false;
-    invoke<CalculatedData>('calculate_trade', {
-      sellPrice: effectiveSell,
-      buyPrice: marketData.suggestedBuy,
-      profile,
-    })
-      .then((result) => {
-        if (!cancelled) setCalculated(result);
-      })
-      .catch(console.error);
-    return () => {
-      cancelled = true;
-    };
-  }, [marketData, effectiveSell, profile]);
-
-  const handleCopy = async (text: string) => {
-    await writeText(text);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
-  };
+  const handleCopy = (text: string) => copy(text).catch(console.error);
 
   const getPriceForMode = (mode: AutoCopyMode): string | null => {
-    if (!marketData) return null;
-    const price = mode === 'sell' ? effectiveSell : marketData.suggestedBuy;
+    if (!analysis) return null;
+    const price = mode === 'sell' ? analysis.suggestedSell : analysis.suggestedBuy;
     return price >= 0 ? formatOrderPrice(price) : null;
   };
 
-  const handleCopyMode = async (mode: AutoCopyMode) => {
+  const handleCopyMode = (mode: AutoCopyMode) => {
     const price = getPriceForMode(mode);
-    if (price) {
-      await writeText(price);
-      setCopiedMode(mode);
-      setCopied(true);
-      setTimeout(() => {
-        setCopied(false);
-        setCopiedMode(null);
-      }, 2000);
-    }
+    if (price) copy(price, mode).catch(console.error);
   };
 
   const marginColorClass = useMemo(() => {
@@ -138,41 +67,6 @@ export function OverviewTab({
     }
     return 'border-red-500 text-red-600 dark:text-red-400';
   }, [calculated, profile]);
-
-  // Feed the price popup window. It asks with `pip-ready` when it opens.
-  const pipData: PipData | null = marketData
-    ? {
-        itemName: marketData.itemName,
-        typeId: marketData.typeId,
-        mode: autoCopyMode,
-        price: autoCopyMode === 'sell' ? effectiveSell : marketData.suggestedBuy,
-        jitaSell: reference?.jita?.bestSell ?? -1,
-        jitaBuy: reference?.jita?.bestBuy ?? -1,
-      }
-    : null;
-  const pipKey = JSON.stringify(pipData);
-  const pipRef = useRef(pipData);
-  pipRef.current = pipData;
-  useEffect(() => {
-    emit('pip-data', pipRef.current).catch(console.error);
-  }, [pipKey]);
-  useEffect(() => {
-    const unlisten = listen('pip-ready', () => {
-      emit('pip-data', pipRef.current).catch(console.error);
-    });
-    return () => {
-      unlisten.then((fn) => fn());
-    };
-  }, []);
-
-  // Auto-copy the suggested price whenever a new export arrives
-  useEffect(() => {
-    if (autoCopyEnabled && marketData) {
-      const price = getPriceForMode(autoCopyMode);
-      if (price) handleCopy(price);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [autoCopyEnabled, autoCopyMode, marketData, effectiveSell]);
 
   return (
     <div className="flex flex-col gap-4 p-6">
@@ -294,7 +188,7 @@ export function OverviewTab({
         <FiresaleBanner
           flags={flags}
           bestSell={marketData.sellPrice}
-          landedCost={landedCost}
+          landedCost={analysis?.import?.landedCost ?? -1}
           dumpUndercut={marketData.suggestedSell}
           onCopy={(p) => handleCopy(formatOrderPrice(p))}
         />
@@ -331,19 +225,9 @@ export function OverviewTab({
         </Card>
       )}
 
-      {marketData && (
-        <ImportPanel
-          marketData={marketData}
-          reference={reference}
-          routes={routes}
-          profile={profile}
-          jitaProfile={baseProfile}
-          localSell={effectiveSell}
-          onLandedCost={setLandedCost}
-        />
-      )}
+      {analysis && <ImportPanel state={state} routes={routes} />}
 
-      {marketData && baseProfile.autoStandings && (
+      {marketData && profile.autoStandings && (
         <p className="text-xs text-muted-foreground">
           {standingsError ? (
             <span className="text-orange-600">Standings: {standingsError}</span>

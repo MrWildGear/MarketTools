@@ -266,18 +266,6 @@ pub async fn select_log_path(
     Ok(())
 }
 
-/// Profit and fees for listing a sell order at `sell_price` and a buy order at
-/// `buy_price`, using the given (possibly unsaved) profile.
-#[tauri::command]
-pub fn calculate_trade(
-    sell_price: f64,
-    buy_price: f64,
-    profile: ProfileDto,
-) -> crate::pricing::TradeCalc {
-    let profile: Profile = profile.into();
-    crate::pricing::calculate_trade(sell_price, buy_price, &profile)
-}
-
 #[tauri::command]
 pub async fn load_shipping_routes(app: AppHandle) -> Result<Vec<ShippingRoute>, String> {
     let dir = get_app_data_dir(&app)?;
@@ -288,39 +276,6 @@ pub async fn load_shipping_routes(app: AppHandle) -> Result<Vec<ShippingRoute>, 
 pub async fn save_shipping_routes(app: AppHandle, routes: Vec<ShippingRoute>) -> Result<(), String> {
     let dir = get_app_data_dir(&app)?;
     crate::shipping::save_routes(&dir, &routes).map_err(|e| format!("Failed to save routes: {}", e))
-}
-
-/// Profit from buying in Jita, hauling on `route`, and selling at `local_sell`.
-#[tauri::command]
-pub fn calculate_import(
-    jita_sell: f64,
-    volume: f64,
-    local_sell: f64,
-    quantity: f64,
-    route: ShippingRoute,
-    profile: ProfileDto,
-) -> crate::shipping::ImportCalc {
-    let profile: Profile = profile.into();
-    crate::shipping::calculate_import(jita_sell, volume, local_sell, quantity, &route, &profile)
-}
-
-#[tauri::command]
-#[allow(clippy::too_many_arguments)]
-pub fn calculate_export(
-    local_sell: f64,
-    jita_sell: f64,
-    jita_buy: f64,
-    volume: f64,
-    quantity: f64,
-    route: ShippingRoute,
-    local_profile: ProfileDto,
-    jita_profile: ProfileDto,
-) -> crate::shipping::ExportCalc {
-    let local: Profile = local_profile.into();
-    let jita: Profile = jita_profile.into();
-    crate::shipping::calculate_export(
-        local_sell, jita_sell, jita_buy, volume, quantity, &route, &local, &jita,
-    )
 }
 
 /// Score each of your orders against the Jita alternative (see shipping::compare_with_jita).
@@ -347,11 +302,6 @@ pub async fn location_name(
         .await
         .map(|s| s.name)
         .map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-pub fn detect_firesale(input: crate::firesale::FiresaleInput) -> crate::firesale::FiresaleFlags {
-    crate::firesale::detect(&input)
 }
 
 #[tauri::command]
@@ -519,21 +469,65 @@ pub async fn load_trade_skills(
     })
 }
 
-/// Your standings toward the owner of a station (for its broker fee).
-#[tauri::command]
-pub async fn location_standings(
-    character_id: i64,
-    location_id: i64,
-    services: State<'_, Arc<MarketServices>>,
-) -> Result<crate::standings::LocationStandings, String> {
-    crate::standings::for_location(&services, character_id, location_id)
-        .await
-        .map_err(|e| e.to_string())
-}
-
 /// Open or close the always-on-top price popup. Async: building a window from a
 /// synchronous command can deadlock on Windows.
 #[tauri::command]
 pub async fn toggle_price_popup(app: AppHandle) -> Result<bool, String> {
     crate::pip::toggle(&app).map_err(|e| e.to_string())
+}
+
+/// Last market export and its Jita reference prices, kept for `analyze_export`.
+#[derive(Default)]
+pub struct LastExport {
+    pub market: Option<crate::market_parser::MarketData>,
+    pub reference: Option<crate::market_source::ReferencePrices>,
+}
+
+pub type SharedExport = Arc<RwLock<LastExport>>;
+
+/// Everything the Overview shows for the last export (None before the first
+/// one). The UI calls this on `export-updated` and when the profile, route or
+/// quantity changes.
+#[tauri::command]
+pub async fn analyze_export(
+    profile: ProfileDto,
+    route_override: Option<String>,
+    quantity: f64,
+    app: AppHandle,
+    last: State<'_, SharedExport>,
+    services: State<'_, Arc<MarketServices>>,
+) -> Result<Option<crate::analysis::ExportAnalysis>, String> {
+    let profile: Profile = profile.into();
+    let (market, reference) = {
+        let last = last.read().await;
+        match &last.market {
+            Some(m) => (m.clone(), last.reference.clone()),
+            None => return Ok(None),
+        }
+    };
+    let reference = reference.filter(|r| r.type_id == market.type_id as i64);
+
+    let location = market.sell_location_id;
+    let (standings, standings_error) =
+        if profile.auto_standings && profile.char_id > 0 && location >= 0 {
+            match crate::standings::for_location(&services, profile.char_id as i64, location).await {
+                Ok(s) => (Some(s), None),
+                Err(e) => (None, Some(e.to_string())),
+            }
+        } else {
+            (None, None)
+        };
+
+    let routes = crate::shipping::load_routes(&get_app_data_dir(&app)?).unwrap_or_default();
+    let mut analysis = crate::analysis::analyze(&crate::analysis::AnalysisInput {
+        export: &market,
+        reference: reference.as_ref(),
+        standings: standings.as_ref(),
+        profile: &profile,
+        routes: &routes,
+        route_override: route_override.as_deref(),
+        quantity,
+    });
+    analysis.standings_error = standings_error;
+    Ok(Some(analysis))
 }

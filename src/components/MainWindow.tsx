@@ -10,9 +10,10 @@ import { AlertsTab } from './AlertsTab';
 import { WatchTab } from './WatchTab';
 import { useAlerts } from '@/lib/useAlerts';
 import { useShippingRoutes } from '@/lib/useShippingRoutes';
+import { useExportAnalysis } from '@/lib/useExportAnalysis';
 import { ProfileSelector } from './ProfileSelector';
 import { StatusBar } from './StatusBar';
-import { Profile, MarketData, AutoCopyMode, ReferencePrices } from '@/lib/types';
+import { Profile, AutoCopyMode } from '@/lib/types';
 import { Button } from './ui/button';
 import { PictureInPicture2, Save } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
@@ -20,8 +21,6 @@ import { invoke } from '@tauri-apps/api/core';
 interface MainWindowProps {
   profile: Profile;
   profiles: string[];
-  marketData: MarketData | null;
-  reference: ReferencePrices | null;
   status: string;
   onProfileChange: (profileName: string) => void;
   onProfileUpdate: (profile: Profile) => void;
@@ -34,8 +33,6 @@ interface MainWindowProps {
 export function MainWindow({
   profile,
   profiles,
-  marketData,
-  reference,
   status,
   onProfileChange,
   onProfileUpdate,
@@ -47,6 +44,8 @@ export function MainWindow({
   const [currentTab, setCurrentTab] = useState('overview');
   const { routes, saveRoutes } = useShippingRoutes();
   const alerts = useAlerts();
+  // Lives here, not in the Overview tab, so auto-copy and the popup work on every tab.
+  const exportState = useExportAnalysis({ profile, routes, autoCopyEnabled, autoCopyMode });
 
   return (
     <div className="flex h-screen flex-col">
@@ -91,15 +90,9 @@ export function MainWindow({
             </TabsList>
           </div>
 
-          {/* Always mounted so auto-copy and the price popup keep working on other tabs. */}
-          <TabsContent
-            value="overview"
-            forceMount
-            className="m-0 h-[calc(100vh-200px)] data-[state=inactive]:hidden"
-          >
-            <OverviewTab 
-              marketData={marketData}
-              reference={reference}
+          <TabsContent value="overview" className="m-0 h-[calc(100vh-200px)]">
+            <OverviewTab
+              state={exportState}
               routes={routes}
               profile={profile}
               autoCopyEnabled={autoCopyEnabled}
@@ -135,7 +128,11 @@ export function MainWindow({
           </TabsContent>
 
           <TabsContent value="shipping" className="m-0 h-[calc(100vh-200px)]">
-            <ShippingTab routes={routes} onRoutesChange={saveRoutes} marketData={marketData} />
+            <ShippingTab
+              routes={routes}
+              onRoutesChange={saveRoutes}
+              currentLocationId={exportState.analysis?.market.sellLocationId ?? -1}
+            />
           </TabsContent>
 
           <TabsContent value="range" className="m-0 h-[calc(100vh-200px)]">
