@@ -27,6 +27,10 @@ pub struct Profile {
     /// Flag the lowest sell as a dump when it is this fraction under the next.
     #[serde(default = "default_firesale_gap")]
     pub firesale_gap: f64,
+    /// Use your EVE standings toward the trading station's owner for the
+    /// broker fee (needs `char_id` linked to a logged-in character).
+    #[serde(default)]
+    pub auto_standings: bool,
 }
 
 pub fn default_firesale_gap() -> f64 {
@@ -61,6 +65,7 @@ impl Profile {
             broker_fee_base: default_broker_fee_base(),
             sales_tax_base: default_sales_tax_base(),
             firesale_gap: default_firesale_gap(),
+            auto_standings: false,
         }
     }
 

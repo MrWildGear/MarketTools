@@ -27,6 +27,8 @@ export interface Profile {
   salesTaxBase: number;
   /** Flag the lowest sell as a dump when it is this fraction under the next (0.2 = 20%). */
   firesaleGap: number;
+  /** Use EVE standings toward the trading station's owner (needs charId). */
+  autoStandings: boolean;
 }
 
 export type AutoCopyMode = 'sell' | 'buy';
@@ -92,6 +94,8 @@ export interface ShippingRoute {
   collateralPct: number;
   /** Minimum fee per contract. */
   minFee: number;
+  /** Used for stations that no route lists as a destination. */
+  isDefault: boolean;
 }
 
 export interface ImportCalc {
@@ -103,6 +107,19 @@ export interface ImportCalc {
   profitTotal: number;
   margin: number;
   breakEvenSell: number;
+}
+
+export interface ExportCalc {
+  hereNet: number;
+  shipCostPerUnit: number;
+  jitaList: number;
+  jitaNet: number;
+  diff: number;
+  diffPct: number;
+  instantNet: number;
+  instantDiff: number;
+  instantDiffPct: number;
+  valid: boolean;
 }
 
 export interface FiresaleFlags {
@@ -118,6 +135,7 @@ export interface FiresaleFlags {
 
 export type AlertKind =
   | 'orderTraded'
+  | 'orderFilled'
   | 'orderExpired'
   | 'undercut'
   | 'contractNew'
@@ -165,4 +183,48 @@ export interface WatchedOrder {
   /** Price to retake the top spot, -1 if on top or unknown. */
   suggested: number;
   error: string | null;
+  /** Best Jita 4-4 sell and buy from other people, -1 if none or unknown. */
+  jitaSell: number;
+  jitaBuy: number;
+  /** Packaged volume in m3, -1 if unknown. */
+  volume: number;
+}
+
+/** An order scored against the Jita option (shipping::compare_with_jita). */
+export interface JitaCompare {
+  orderId: number;
+  /** + better than Jita, - worse, in percent. */
+  pct: number;
+  /** Shipping was included (a route serves the location). */
+  shipped: boolean;
+  valid: boolean;
+}
+
+export interface EveCharacter {
+  characterId: number;
+  name: string;
+  scopes: string[];
+}
+
+/** Your standings toward the owner of a station. */
+export interface LocationStandings {
+  locationId: number;
+  locationName: string;
+  /** Structures set their own broker fee; standings don't apply. */
+  isStructure: boolean;
+  corpName: string;
+  corpStanding: number;
+  factionName: string;
+  factionStanding: number;
+}
+
+/** What the price popup window shows; sent by the Overview on `pip-data`. */
+export interface PipData {
+  itemName: string;
+  typeId: number;
+  mode: AutoCopyMode;
+  /** Suggested order price for `mode`, or -1. */
+  price: number;
+  jitaSell: number;
+  jitaBuy: number;
 }

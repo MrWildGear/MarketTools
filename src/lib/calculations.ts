@@ -37,3 +37,11 @@ export function formatPercent(value: number): string {
 export function formatOrderPrice(price: number): string {
   return price.toFixed(2).replace(/\.?0+$/, '');
 }
+
+/**
+ * Same digits as formatOrderPrice, with thousands separators, for showing a
+ * price on screen. Copy formatOrderPrice to the clipboard, not this.
+ */
+export function displayOrderPrice(price: number): string {
+  return price.toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 2 });
+}

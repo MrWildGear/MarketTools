@@ -6,7 +6,7 @@ import { Input } from './ui/input';
 import { Switch } from './ui/switch';
 import { Button } from './ui/button';
 import { Alert, AlertKind, AlertSettings } from '@/lib/types';
-import { Bell, FileText, Package, ShoppingCart, TrendingDown, Truck, XCircle } from 'lucide-react';
+import { Bell, CheckCircle2, FileText, Package, ShoppingCart, TrendingDown, Truck, XCircle } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
 interface AlertsTabProps {
@@ -15,6 +15,7 @@ interface AlertsTabProps {
 
 const ICONS: Record<AlertKind, typeof Bell> = {
   orderTraded: ShoppingCart,
+  orderFilled: CheckCircle2,
   orderExpired: Package,
   undercut: TrendingDown,
   contractNew: FileText,

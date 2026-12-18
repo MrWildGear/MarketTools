@@ -1,6 +1,6 @@
 import { AlertTriangle, Flame, TrendingDown } from 'lucide-react';
 import { FiresaleFlags } from '@/lib/types';
-import { formatISK, formatOrderPrice } from '@/lib/calculations';
+import { formatISK, displayOrderPrice } from '@/lib/calculations';
 
 interface FiresaleBannerProps {
   flags: FiresaleFlags;
@@ -43,7 +43,7 @@ export function FiresaleBanner({ flags, bestSell, landedCost, dumpUndercut, onCo
         <div className="text-xs text-muted-foreground">
           The sell suggestion skips this order.{' '}
           <button className="underline" onClick={() => onCopy(dumpUndercut)}>
-            Copy {formatOrderPrice(dumpUndercut)}
+            Copy {displayOrderPrice(dumpUndercut)}
           </button>{' '}
           to undercut it anyway.
         </div>

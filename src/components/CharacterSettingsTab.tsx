@@ -3,8 +3,9 @@ import { Label } from './ui/label';
 import { Input } from './ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from './ui/select';
 import { Button } from './ui/button';
-import { Profile } from '@/lib/types';
-import { useState } from 'react';
+import { EveCharacter, Profile } from '@/lib/types';
+import { useEffect, useState } from 'react';
+import { Switch } from './ui/switch';
 import { invoke } from '@tauri-apps/api/core';
 import { Download } from 'lucide-react';
 
@@ -22,11 +23,21 @@ export function CharacterSettingsTab({
   };
 
   const [skillMsg, setSkillMsg] = useState<string | null>(null);
+  const [characters, setCharacters] = useState<EveCharacter[]>([]);
+
+  useEffect(() => {
+    invoke<EveCharacter[]>('list_characters').then(setCharacters).catch(console.error);
+  }, []);
+
+  const linked = characters.find((c) => c.characterId === profile.charId);
+  const needsRelogin =
+    linked && !linked.scopes.includes('esi-characters.read_standings.v1');
 
   const loadFromEve = async () => {
     try {
       const s = await invoke<{ characterName: string; accounting: number; brokerRelations: number }>(
-        'load_trade_skills'
+        'load_trade_skills',
+        { characterId: profile.charId > 0 ? profile.charId : null }
       );
       onProfileUpdate({ ...profile, accounting: s.accounting, brokerRelations: s.brokerRelations });
       setSkillMsg(`Loaded from ${s.characterName}. Click Save to keep them in this profile.`);
@@ -59,6 +70,64 @@ export function CharacterSettingsTab({
 
   return (
     <div className="flex flex-col gap-4 p-6">
+      <Card>
+        <CardHeader>
+          <CardTitle>EVE Character</CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="space-y-2">
+            <Label htmlFor="linked-char">Linked character</Label>
+            <Select
+              value={profile.charId > 0 ? profile.charId.toString() : 'none'}
+              onValueChange={(v) => {
+                const charId = v === 'none' ? 0 : parseInt(v, 10);
+                onProfileUpdate({
+                  ...profile,
+                  charId,
+                  autoStandings: charId > 0 ? profile.autoStandings : false,
+                });
+              }}
+            >
+              <SelectTrigger id="linked-char">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="none">None</SelectItem>
+                {characters.map((c) => (
+                  <SelectItem key={c.characterId} value={c.characterId.toString()}>
+                    {c.name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            {characters.length === 0 && (
+              <p className="text-xs text-muted-foreground">Log in on the Account tab to link a character.</p>
+            )}
+          </div>
+          <div className="flex items-center justify-between gap-4">
+            <div>
+              <Label htmlFor="auto-standings">Use EVE standings at the trading station</Label>
+              <p className="text-xs text-muted-foreground">
+                The broker fee uses your standing with the station owner's corporation and faction,
+                looked up for each export. Player structures set their own fee, so for them use a
+                custom broker fee in Trade Settings.
+              </p>
+            </div>
+            <Switch
+              id="auto-standings"
+              checked={profile.autoStandings}
+              disabled={profile.charId <= 0}
+              onCheckedChange={(checked) => updateField('autoStandings', checked)}
+            />
+          </div>
+          {profile.autoStandings && needsRelogin && (
+            <p className="text-sm text-orange-600">
+              {linked?.name} needs to log in again on the Account tab to share standings.
+            </p>
+          )}
+        </CardContent>
+      </Card>
+
       <Card>
         <CardHeader>
           <CardTitle>Fees and Taxes</CardTitle>
@@ -114,9 +183,12 @@ export function CharacterSettingsTab({
             </div>
 
             <div className="space-y-2">
-              <Label htmlFor="corp-standing">Corporation Standing</Label>
+              <Label htmlFor="corp-standing">
+                Corporation Standing{profile.autoStandings ? ' (from EVE)' : ''}
+              </Label>
               <Input
                 id="corp-standing"
+                disabled={profile.autoStandings}
                 type="number"
                 min="-10"
                 max="10"
@@ -129,9 +201,12 @@ export function CharacterSettingsTab({
             </div>
 
             <div className="space-y-2">
-              <Label htmlFor="faction-standing">Faction Standing</Label>
+              <Label htmlFor="faction-standing">
+                Faction Standing{profile.autoStandings ? ' (from EVE)' : ''}
+              </Label>
               <Input
                 id="faction-standing"
+                disabled={profile.autoStandings}
                 type="number"
                 min="-10"
                 max="10"

@@ -14,7 +14,8 @@ import { ProfileSelector } from './ProfileSelector';
 import { StatusBar } from './StatusBar';
 import { Profile, MarketData, AutoCopyMode, ReferencePrices } from '@/lib/types';
 import { Button } from './ui/button';
-import { Save } from 'lucide-react';
+import { PictureInPicture2, Save } from 'lucide-react';
+import { invoke } from '@tauri-apps/api/core';
 
 interface MainWindowProps {
   profile: Profile;
@@ -62,6 +63,16 @@ export function MainWindow({
           <Save className="mr-2 h-4 w-4" />
           Save
         </Button>
+        <Button
+          onClick={() => invoke('toggle_price_popup').catch(console.error)}
+          size="sm"
+          variant="outline"
+          className="ml-auto"
+          title="Small always-on-top window with the latest export's price"
+        >
+          <PictureInPicture2 className="mr-2 h-4 w-4" />
+          Price popup
+        </Button>
       </div>
 
       {/* Main Content */}
@@ -80,7 +91,12 @@ export function MainWindow({
             </TabsList>
           </div>
 
-          <TabsContent value="overview" className="m-0 h-[calc(100vh-200px)]">
+          {/* Always mounted so auto-copy and the price popup keep working on other tabs. */}
+          <TabsContent
+            value="overview"
+            forceMount
+            className="m-0 h-[calc(100vh-200px)] data-[state=inactive]:hidden"
+          >
             <OverviewTab 
               marketData={marketData}
               reference={reference}
@@ -107,7 +123,7 @@ export function MainWindow({
           </TabsContent>
 
           <TabsContent value="watch" className="m-0 h-[calc(100vh-200px)]">
-            <WatchTab />
+            <WatchTab profile={profile} routes={routes} />
           </TabsContent>
 
           <TabsContent value="alerts" className="m-0 h-[calc(100vh-200px)]">

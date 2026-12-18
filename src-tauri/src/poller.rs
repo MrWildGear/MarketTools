@@ -5,8 +5,8 @@
 use crate::alerts::{self, format_isk, Alert, AlertKind, AlertSettings};
 use crate::contracts::{Contract, ContractEvent, ContractSnapshot};
 use crate::esi::auth::Character;
-use crate::market_source::MarketServices;
-use crate::sales::{HistoryOrder, Order, OrderEvent, OrderSnapshot};
+use crate::market_source::{MarketServices, JITA_4_4};
+use crate::sales::{trade_message, HistoryOrder, Order, OrderEvent, OrderSnapshot};
 use crate::watch::{self, Standing, WatchState, WatchedOrder};
 use std::collections::HashSet;
 use tokio::sync::RwLock;
@@ -190,22 +190,14 @@ impl Poller {
                 OrderEvent::Traded { order, quantity, remaining } => {
                     let name = self.type_name(order.type_id).await;
                     let place = self.location_name(Some(order.location_id)).await;
-                    let verb = if order.is_buy_order { "Bought" } else { "Sold" };
-                    let left = if remaining > 0 {
-                        format!("{remaining} left on the order")
+                    let (title, body, filled) =
+                        trade_message(&order, quantity, remaining, &name, &place, format_isk);
+                    let kind = if filled {
+                        AlertKind::OrderFilled
                     } else {
-                        "Order complete".into()
+                        AlertKind::OrderTraded
                     };
-                    Alert::new(
-                        AlertKind::OrderTraded,
-                        &c.name,
-                        format!("{verb} {quantity}× {name}"),
-                        format!(
-                            "{} each, {} total\n{left}\n{place}",
-                            format_isk(order.price),
-                            format_isk(order.price * quantity as f64)
-                        ),
-                    )
+                    Alert::new(kind, &c.name, title, body)
                 }
                 OrderEvent::Expired { order } => {
                     let name = self.type_name(order.type_id).await;
@@ -262,6 +254,26 @@ impl Poller {
             books.insert(*location, self.services.orders_at(*location, types).await);
         }
 
+        // Jita prices for every type you trade, to compare against shipping there.
+        let mut all_types: Vec<i64> = by_location.values().flatten().copied().collect();
+        all_types.sort_unstable();
+        all_types.dedup();
+        let jita_book = match books.get(&JITA_4_4) {
+            Some(Ok(b)) if all_types.iter().all(|t| by_location[&JITA_4_4].contains(t)) => {
+                Ok(b.clone())
+            }
+            _ => self.services.orders_at(JITA_4_4, &all_types).await,
+        };
+        if let Err(e) = &jita_book {
+            eprintln!("Watch list: Jita prices unavailable: {e}");
+        }
+        let mut volumes = HashMap::new();
+        for t in &all_types {
+            if let Ok(info) = self.services.universe.type_info(&self.services.esi, *t).await {
+                volumes.insert(*t, info.volume);
+            }
+        }
+
         let mut list = Vec::new();
         for (c, orders) in all {
             for o in orders {
@@ -282,7 +294,13 @@ impl Poller {
                     standing: Standing::Unknown,
                     suggested: -1.0,
                     error: None,
+                    jita_sell: -1.0,
+                    jita_buy: -1.0,
+                    volume: volumes.get(&o.type_id).copied().unwrap_or(-1.0),
                 };
+                if let Ok(jb) = &jita_book {
+                    (w.jita_sell, w.jita_buy) = watch::best_prices(jb, o.type_id, &mine);
+                }
                 match books.get(&o.location_id) {
                     Some(Ok(book)) => {
                         let (price, best, standing, suggested) = watch::evaluate(o, book, &mine);

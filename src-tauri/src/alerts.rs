@@ -12,6 +12,8 @@ use tauri_plugin_notification::NotificationExt;
 pub enum AlertKind {
     /// One of your orders traded (partly or fully).
     OrderTraded,
+    /// The last of an order's stack sold (or the buy order filled).
+    OrderFilled,
     /// One of your orders expired with stock left.
     OrderExpired,
     /// Someone undercut your sell order or outbid your buy order.
@@ -99,7 +101,9 @@ impl AlertSettings {
 
     fn wants(&self, kind: AlertKind) -> bool {
         match kind {
-            AlertKind::OrderTraded | AlertKind::OrderExpired => self.sales,
+            AlertKind::OrderTraded | AlertKind::OrderFilled | AlertKind::OrderExpired => {
+                self.sales
+            }
             AlertKind::Undercut => self.undercuts,
             AlertKind::ContractNew
             | AlertKind::ContractAccepted

@@ -1,14 +1,16 @@
-import { useMemo, useEffect, useState } from 'react';
+import { useMemo, useEffect, useRef, useState } from 'react';
+import { emit, listen } from '@tauri-apps/api/event';
 import { invoke } from '@tauri-apps/api/core';
 import { Card, CardContent, CardHeader, CardTitle } from './ui/card';
 import { Separator } from './ui/separator';
 import { RadioGroup, RadioGroupItem } from './ui/radio-group';
 import { Label } from './ui/label';
 import { Switch } from './ui/switch';
-import { AutoCopyMode, CalculatedData, FiresaleFlags, MarketData, Profile, ReferencePrices, ShippingRoute } from '@/lib/types';
+import { AutoCopyMode, CalculatedData, FiresaleFlags, MarketData, PipData, Profile, ReferencePrices, ShippingRoute } from '@/lib/types';
 import { FiresaleBanner } from './FiresaleBanner';
 import { ImportPanel } from './ImportPanel';
-import { formatISK, formatPercent, formatOrderPrice, formatQuantity } from '@/lib/calculations';
+import { useStationProfile } from '@/lib/useStationProfile';
+import { formatISK, formatPercent, formatOrderPrice, displayOrderPrice, formatQuantity } from '@/lib/calculations';
 import { cn } from '@/lib/utils';
 import { Copy, Check, ExternalLink } from 'lucide-react';
 import { writeText } from '@tauri-apps/plugin-clipboard-manager';
@@ -28,11 +30,17 @@ export function OverviewTab({
   marketData, 
   reference,
   routes,
-  profile,
+  profile: baseProfile,
   autoCopyEnabled,
   autoCopyMode,
   onAutoCopyChange,
 }: OverviewTabProps) {
+  // Profile with your real standings toward this station's owner, if enabled.
+  const {
+    profile,
+    standings,
+    error: standingsError,
+  } = useStationProfile(baseProfile, marketData ? marketData.sellLocationId : null);
   const [copied, setCopied] = useState(false);
   const [copiedMode, setCopiedMode] = useState<string | null>(null);
 
@@ -131,6 +139,32 @@ export function OverviewTab({
     return 'border-red-500 text-red-600 dark:text-red-400';
   }, [calculated, profile]);
 
+  // Feed the price popup window. It asks with `pip-ready` when it opens.
+  const pipData: PipData | null = marketData
+    ? {
+        itemName: marketData.itemName,
+        typeId: marketData.typeId,
+        mode: autoCopyMode,
+        price: autoCopyMode === 'sell' ? effectiveSell : marketData.suggestedBuy,
+        jitaSell: reference?.jita?.bestSell ?? -1,
+        jitaBuy: reference?.jita?.bestBuy ?? -1,
+      }
+    : null;
+  const pipKey = JSON.stringify(pipData);
+  const pipRef = useRef(pipData);
+  pipRef.current = pipData;
+  useEffect(() => {
+    emit('pip-data', pipRef.current).catch(console.error);
+  }, [pipKey]);
+  useEffect(() => {
+    const unlisten = listen('pip-ready', () => {
+      emit('pip-data', pipRef.current).catch(console.error);
+    });
+    return () => {
+      unlisten.then((fn) => fn());
+    };
+  }, []);
+
   // Auto-copy the suggested price whenever a new export arrives
   useEffect(() => {
     if (autoCopyEnabled && marketData) {
@@ -184,7 +218,7 @@ export function OverviewTab({
             </div>
             {effectiveSell >= 0 && (
               <div className="text-sm">
-                List at <span className="font-mono">{formatOrderPrice(effectiveSell)}</span>
+                List at <span className="font-mono">{displayOrderPrice(effectiveSell)}</span>
                 {flags?.skipLowest && (
                   <span className="text-muted-foreground"> (skipping dump)</span>
                 )}
@@ -230,7 +264,7 @@ export function OverviewTab({
             </div>
             {marketData && marketData.suggestedBuy >= 0 && (
               <div className="text-sm">
-                List at <span className="font-mono">{formatOrderPrice(marketData.suggestedBuy)}</span>
+                List at <span className="font-mono">{displayOrderPrice(marketData.suggestedBuy)}</span>
               </div>
             )}
             {marketData && marketData.buyPrice >= 0 && (
@@ -303,9 +337,29 @@ export function OverviewTab({
           reference={reference}
           routes={routes}
           profile={profile}
+          jitaProfile={baseProfile}
           localSell={effectiveSell}
           onLandedCost={setLandedCost}
         />
+      )}
+
+      {marketData && baseProfile.autoStandings && (
+        <p className="text-xs text-muted-foreground">
+          {standingsError ? (
+            <span className="text-orange-600">Standings: {standingsError}</span>
+          ) : !standings ? (
+            'Loading standings…'
+          ) : standings.isStructure ? (
+            `${standings.locationName} is a player structure: broker fee comes from Trade Settings.`
+          ) : (
+            <>
+              Broker fee uses your standings at {standings.locationName}: {standings.corpName}{' '}
+              {standings.corpStanding.toFixed(2)}
+              {standings.factionName &&
+                `, ${standings.factionName} ${standings.factionStanding.toFixed(2)}`}
+            </>
+          )}
+        </p>
       )}
 
       {/* Financial Calculations */}

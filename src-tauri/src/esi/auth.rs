@@ -34,6 +34,7 @@ pub const SCOPES: &[&str] = &[
     "esi-markets.structure_markets.v1",
     "esi-universe.read_structures.v1",
     "esi-ui.open_window.v1",
+    "esi-characters.read_standings.v1",
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

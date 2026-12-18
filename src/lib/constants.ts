@@ -29,5 +29,6 @@ export function getDefaultProfile() {
     brokerFeeBase: 3.0,
     salesTaxBase: 7.5,
     firesaleGap: 0.2,
+    autoStandings: false,
   };
 }

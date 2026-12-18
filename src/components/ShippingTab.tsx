@@ -4,6 +4,7 @@ import { Card, CardContent, CardHeader, CardTitle } from './ui/card';
 import { Label } from './ui/label';
 import { Input } from './ui/input';
 import { Button } from './ui/button';
+import { Switch } from './ui/switch';
 import { MarketData, ShippingRoute } from '@/lib/types';
 import { Plus, Trash2, MapPin, X } from 'lucide-react';
 
@@ -20,6 +21,7 @@ const newRoute = (): ShippingRoute => ({
   iskPerM3: 1000,
   collateralPct: 0.01,
   minFee: 0,
+  isDefault: false,
 });
 
 export function ShippingTab({ routes, onRoutesChange, marketData }: ShippingTabProps) {
@@ -27,6 +29,11 @@ export function ShippingTab({ routes, onRoutesChange, marketData }: ShippingTabP
 
   const update = (index: number, patch: Partial<ShippingRoute>) => {
     onRoutesChange(routes.map((r, i) => (i === index ? { ...r, ...patch } : r)));
+  };
+
+  // Only one route can be the default.
+  const setDefault = (index: number, on: boolean) => {
+    onRoutesChange(routes.map((r, i) => ({ ...r, isDefault: i === index ? on : false })));
   };
 
   const addCurrentLocation = async (index: number) => {
@@ -60,7 +67,7 @@ export function ShippingTab({ routes, onRoutesChange, marketData }: ShippingTabP
       <p className="text-sm text-muted-foreground">
         Shipping cost per unit = volume × ISK/m³ + Jita value × collateral %. The minimum fee applies
         per contract. A route is used automatically when an export's best sell order is at one of
-        its destinations.
+        its destinations; stations no route lists use the default route.
       </p>
       {error && <p className="text-sm text-red-600">{error}</p>}
 
@@ -74,13 +81,25 @@ export function ShippingTab({ routes, onRoutesChange, marketData }: ShippingTabP
                 className="h-8 font-semibold"
               />
             </CardTitle>
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => onRoutesChange(routes.filter((_, i) => i !== index))}
-            >
-              <Trash2 className="h-4 w-4" />
-            </Button>
+            <div className="flex items-center gap-3">
+              <div className="flex items-center gap-2">
+                <Switch
+                  id={`default-route-${index}`}
+                  checked={!!route.isDefault}
+                  onCheckedChange={(on) => setDefault(index, on)}
+                />
+                <Label htmlFor={`default-route-${index}`} className="text-sm">
+                  Default route
+                </Label>
+              </div>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => onRoutesChange(routes.filter((_, i) => i !== index))}
+              >
+                <Trash2 className="h-4 w-4" />
+              </Button>
+            </div>
           </CardHeader>
           <CardContent className="space-y-4">
             <div className="grid grid-cols-3 gap-4">

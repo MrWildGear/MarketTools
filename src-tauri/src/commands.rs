@@ -30,6 +30,8 @@ pub struct ProfileDto {
     pub sales_tax_base: f64,
     #[serde(default = "crate::profile::default_firesale_gap")]
     pub firesale_gap: f64,
+    #[serde(default)]
+    pub auto_standings: bool,
 }
 
 impl From<Profile> for ProfileDto {
@@ -52,6 +54,7 @@ impl From<Profile> for ProfileDto {
             broker_fee_base: profile.broker_fee_base,
             sales_tax_base: profile.sales_tax_base,
             firesale_gap: profile.firesale_gap,
+            auto_standings: profile.auto_standings,
         }
     }
 }
@@ -76,6 +79,7 @@ impl From<ProfileDto> for Profile {
             broker_fee_base: dto.broker_fee_base,
             sales_tax_base: dto.sales_tax_base,
             firesale_gap: dto.firesale_gap,
+            auto_standings: dto.auto_standings,
         }
     }
 }
@@ -300,6 +304,38 @@ pub fn calculate_import(
     crate::shipping::calculate_import(jita_sell, volume, local_sell, quantity, &route, &profile)
 }
 
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub fn calculate_export(
+    local_sell: f64,
+    jita_sell: f64,
+    jita_buy: f64,
+    volume: f64,
+    quantity: f64,
+    route: ShippingRoute,
+    local_profile: ProfileDto,
+    jita_profile: ProfileDto,
+) -> crate::shipping::ExportCalc {
+    let local: Profile = local_profile.into();
+    let jita: Profile = jita_profile.into();
+    crate::shipping::calculate_export(
+        local_sell, jita_sell, jita_buy, volume, quantity, &route, &local, &jita,
+    )
+}
+
+/// Score each of your orders against the Jita alternative (see shipping::compare_with_jita).
+#[tauri::command]
+pub fn compare_orders_with_jita(
+    orders: Vec<crate::shipping::JitaCompareInput>,
+    profile: ProfileDto,
+) -> Vec<crate::shipping::JitaCompare> {
+    let profile: Profile = profile.into();
+    orders
+        .iter()
+        .map(|o| crate::shipping::compare_with_jita(o, &profile))
+        .collect()
+}
+
 /// Name of an NPC station (cached). Structures need a login (not yet supported).
 #[tauri::command]
 pub async fn location_name(
@@ -433,6 +469,7 @@ pub struct TradeSkills {
 /// Read Accounting and Broker Relations from a logged-in character.
 #[tauri::command]
 pub async fn load_trade_skills(
+    character_id: Option<i64>,
     character_name: Option<String>,
     services: State<'_, Arc<MarketServices>>,
 ) -> Result<TradeSkills, String> {
@@ -454,6 +491,9 @@ pub async fn load_trade_skills(
         .and_then(|n| chars.iter().find(|c| c.name == n).cloned())
         .or_else(|| chars.first().cloned())
         .ok_or("Log in to EVE on the Account tab first")?;
+    let c = character_id
+        .and_then(|id| chars.iter().find(|x| x.character_id == id).cloned())
+        .unwrap_or(c);
     let token = services
         .auth
         .access_token(c.character_id)
@@ -477,4 +517,23 @@ pub async fn load_trade_skills(
         accounting: level(ACCOUNTING),
         broker_relations: level(BROKER_RELATIONS),
     })
+}
+
+/// Your standings toward the owner of a station (for its broker fee).
+#[tauri::command]
+pub async fn location_standings(
+    character_id: i64,
+    location_id: i64,
+    services: State<'_, Arc<MarketServices>>,
+) -> Result<crate::standings::LocationStandings, String> {
+    crate::standings::for_location(&services, character_id, location_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Open or close the always-on-top price popup. Async: building a window from a
+/// synchronous command can deadlock on Windows.
+#[tauri::command]
+pub async fn toggle_price_popup(app: AppHandle) -> Result<bool, String> {
+    crate::pip::toggle(&app).map_err(|e| e.to_string())
 }

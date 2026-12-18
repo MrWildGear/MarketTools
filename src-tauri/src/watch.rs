@@ -40,6 +40,29 @@ pub struct WatchedOrder {
     /// Price to retake the top spot, -1 if already on top or unknown.
     pub suggested: f64,
     pub error: Option<String>,
+    /// Best Jita 4-4 sell and buy from other people, -1 if none or unknown.
+    pub jita_sell: f64,
+    pub jita_buy: f64,
+    /// Packaged volume in m3, -1 if unknown.
+    pub volume: f64,
+}
+
+/// Best (lowest) sell and (highest) buy for `type_id` in `book`, skipping
+/// your own orders. -1 where there are none.
+pub fn best_prices(book: &[EsiOrder], type_id: i64, mine: &HashSet<i64>) -> (f64, f64) {
+    let others = book
+        .iter()
+        .filter(|o| o.type_id == type_id && !mine.contains(&o.order_id));
+    let mut sell = -1.0f64;
+    let mut buy = -1.0f64;
+    for o in others {
+        if o.is_buy_order {
+            buy = buy.max(o.price);
+        } else if sell < 0.0 || o.price < sell {
+            sell = o.price;
+        }
+    }
+    (sell, buy)
 }
 
 /// Compare one of your orders with the live book (same type and location).
@@ -161,7 +184,22 @@ mod tests {
             standing,
             suggested: -1.0,
             error: None,
+            jita_sell: -1.0,
+            jita_buy: -1.0,
+            volume: -1.0,
         }
+    }
+
+    #[test]
+    fn jita_best_prices_skip_mine() {
+        let orders = vec![
+            book(1, 100.0, false),
+            book(2, 120.0, false),
+            book(3, 90.0, true),
+            book(4, 95.0, true),
+        ];
+        assert_eq!(best_prices(&orders, 34, &HashSet::from([1, 4])), (120.0, 90.0));
+        assert_eq!(best_prices(&orders, 35, &HashSet::new()), (-1.0, -1.0));
     }
 
     #[test]

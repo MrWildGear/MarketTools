@@ -12,6 +12,8 @@ mod sales;
 mod profile;
 mod settings;
 mod shipping;
+mod standings;
+mod pip;
 mod watch;
 
 use std::path::PathBuf;
@@ -144,6 +146,8 @@ pub fn run() {
             commands::load_shipping_routes,
             commands::save_shipping_routes,
             commands::calculate_import,
+            commands::calculate_export,
+            commands::compare_orders_with_jita,
             commands::location_name,
             commands::detect_firesale,
             commands::list_characters,
@@ -156,6 +160,8 @@ pub fn run() {
             commands::get_watch_list,
             commands::open_market_in_game,
             commands::load_trade_skills,
+            commands::location_standings,
+            commands::toggle_price_popup,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

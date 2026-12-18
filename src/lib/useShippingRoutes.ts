@@ -18,7 +18,9 @@ export function useShippingRoutes() {
   return { routes, saveRoutes };
 }
 
-/** The route that delivers to `locationId`, if any. */
+/** The route that delivers to `locationId`, else the default route, if any. */
 export function routeForLocation(routes: ShippingRoute[], locationId: number) {
-  return routes.find((r) => r.destinationIds.includes(locationId));
+  return (
+    routes.find((r) => r.destinationIds.includes(locationId)) ?? routes.find((r) => r.isDefault)
+  );
 }

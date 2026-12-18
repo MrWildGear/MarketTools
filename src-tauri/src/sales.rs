@@ -129,6 +129,52 @@ impl OrderSnapshot {
     }
 }
 
+/// Title and body for a trade alert, and whether the whole order is now done.
+///
+/// Every alert says how much of the stack has gone (`7 of 10 sold`); the one for
+/// the last units says the stack sold out.
+pub fn trade_message(
+    order: &Order,
+    quantity: i64,
+    remaining: i64,
+    item: &str,
+    place: &str,
+    isk: impl Fn(f64) -> String,
+) -> (String, String, bool) {
+    let total = order.volume_total.max(quantity + remaining);
+    let done = total - remaining;
+    let filled = remaining <= 0;
+    let (verb, done_word) = if order.is_buy_order {
+        ("Bought", "bought")
+    } else {
+        ("Sold", "sold")
+    };
+    let value = format!(
+        "{quantity}× at {} = {}",
+        isk(order.price),
+        isk(order.price * quantity as f64)
+    );
+    if filled {
+        let title = if order.is_buy_order {
+            format!("Buy order filled: {total}× {item}")
+        } else {
+            format!("Sold out: {total}× {item}")
+        };
+        let progress = if quantity >= total {
+            format!("All {total} {done_word} at once")
+        } else {
+            format!("Last {quantity} {done_word}, all {total} gone")
+        };
+        (title, format!("{value}\n{progress}\n{place}"), true)
+    } else {
+        (
+            format!("{verb} {quantity} of {total}× {item}"),
+            format!("{value}\n{done} of {total} {done_word}, {remaining} left\n{place}"),
+            false,
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -208,6 +254,21 @@ mod tests {
         assert_eq!(e.len(), 2);
         assert!(matches!(e[0], OrderEvent::Traded { quantity: 1, .. }));
         assert!(matches!(e[1], OrderEvent::Expired { .. }));
+    }
+
+    #[test]
+    fn trade_message_partial_and_filled() {
+        let isk = |v: f64| format!("{v}");
+        let (t, b, f) = trade_message(&order(1, 7), 3, 7, "X", "Jita", isk);
+        assert_eq!(t, "Sold 3 of 10× X");
+        assert!(b.contains("3 of 10 sold, 7 left"));
+        assert!(!f);
+        let (t, b, f) = trade_message(&order(1, 4), 4, 0, "X", "Jita", isk);
+        assert_eq!(t, "Sold out: 10× X");
+        assert!(b.contains("Last 4 sold, all 10 gone"));
+        assert!(f);
+        let (_, b, _) = trade_message(&order(1, 10), 10, 0, "X", "Jita", isk);
+        assert!(b.contains("All 10 sold at once"));
     }
 
     #[test]
