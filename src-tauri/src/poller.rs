@@ -69,6 +69,17 @@ struct MarketPrice {
     average_price: Option<f64>,
 }
 
+/// Use a location's last good market book for this long when ESI fails.
+const KEEP_BOOK_SECS: u64 = 30 * 60;
+
+/// The last market book that loaded for a location.
+struct LastBook {
+    orders: Vec<crate::market_source::EsiOrder>,
+    /// Types the book was fetched for (others are not in it).
+    types: HashSet<i64>,
+    at: u64,
+}
+
 /// Latest watch list, shared with the `get_watch_list` command.
 pub type WatchList = Arc<RwLock<Vec<WatchedOrder>>>;
 
@@ -82,6 +93,7 @@ pub struct Poller {
     http: reqwest::Client,
     watch_list: WatchList,
     slot_list: SlotList,
+    last_books: std::sync::Mutex<HashMap<i64, LastBook>>,
 }
 
 impl Poller {
@@ -99,6 +111,7 @@ impl Poller {
             http: reqwest::Client::new(),
             watch_list,
             slot_list,
+            last_books: Default::default(),
         }
     }
 
@@ -354,14 +367,43 @@ impl Poller {
         markets.dedup();
 
         let mut books = HashMap::new();
+        // Locations shown from their last good book: when it was read, and
+        // the types it covers.
+        let mut stale: HashMap<i64, (u64, HashSet<i64>)> = HashMap::new();
         let mut places = HashMap::new();
         for m in &markets {
-            let book = self.services.orders_at(*m, &all_types).await;
-            if let Err(e) = &book {
-                if !by_location.contains_key(m) {
-                    eprintln!("Watch list: no prices at {m}: {e}");
+            let book = match self.services.orders_at(*m, &all_types).await {
+                Ok(orders) => {
+                    self.last_books.lock().unwrap().insert(
+                        *m,
+                        LastBook {
+                            orders: orders.clone(),
+                            types: all_types.iter().copied().collect(),
+                            at: now(),
+                        },
+                    );
+                    Ok(orders)
                 }
-            }
+                Err(e) => {
+                    let last = self.last_books.lock().unwrap();
+                    match last.get(m).filter(|b| now() - b.at <= KEEP_BOOK_SECS) {
+                        Some(b) => {
+                            eprintln!(
+                                "Watch list: using prices from {}s ago at {m}: {e}",
+                                now() - b.at
+                            );
+                            stale.insert(*m, (b.at, b.types.clone()));
+                            Ok(b.orders.clone())
+                        }
+                        None => {
+                            if !by_location.contains_key(m) {
+                                eprintln!("Watch list: no prices at {m}: {e}");
+                            }
+                            Err(e)
+                        }
+                    }
+                }
+            };
             books.insert(*m, book);
             let (name, system) = match self.services.location(*m).await {
                 Ok(s) => (s.name, s.system_id),
@@ -424,11 +466,20 @@ impl Poller {
                     vs_jita: None,
                     relocation: None,
                     volume: volumes.get(&o.type_id).copied().unwrap_or(-1.0),
+                    prices_from: 0,
                 };
+                let old = stale.get(&o.location_id);
+                if let Some((at, _)) = old {
+                    w.prices_from = *at;
+                }
                 if let Some(Ok(jb)) = books.get(&JITA_4_4) {
                     (w.jita_sell, w.jita_buy) = watch::best_prices(jb, o.type_id, &mine);
                 }
                 match books.get(&o.location_id) {
+                    // An older book from before this item was listed doesn't have it.
+                    Some(Ok(_)) if old.is_some_and(|(_, types)| !types.contains(&o.type_id)) => {
+                        w.error = Some("ESI did not answer; no earlier prices for this item".into());
+                    }
                     Some(Ok(book)) => {
                         let (price, best, standing, suggested) = watch::evaluate(o, book, &mine);
                         w.price = price;

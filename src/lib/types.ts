@@ -224,6 +224,8 @@ export interface WatchedOrder {
   vsJita: JitaCompare | null;
   /** Sell orders: keep it here, or move the stock to another market. */
   relocation: Relocation | null;
+  /** Unix seconds of reused market prices when ESI failed; 0 when current. */
+  pricesFrom: number;
 }
 
 export interface MarketOption {

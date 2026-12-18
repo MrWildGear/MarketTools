@@ -53,6 +53,10 @@ pub struct WatchedOrder {
     pub vs_jita: Option<crate::shipping::JitaCompare>,
     /// Sell orders: keep it here, or move the stock to another market.
     pub relocation: Option<crate::relocate::Relocation>,
+    /// Unix seconds of the market prices used when ESI failed and an earlier
+    /// book was reused; 0 when the prices are current.
+    #[serde(default)]
+    pub prices_from: u64,
 }
 
 /// Best (lowest) sell and (highest) buy for `type_id` in `book`, skipping
@@ -240,6 +244,7 @@ mod tests {
             volume: -1.0,
             vs_jita: None,
             relocation: None,
+            prices_from: 0,
         }
     }
 

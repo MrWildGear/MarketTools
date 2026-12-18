@@ -200,6 +200,7 @@ export function WatchTab() {
                                 summary={summarize(here)}
                                 className="border-b py-1.5 text-sm font-medium"
                               />
+                              <MarketNote orders={here} now={now} />
                               {lOpen && (
                                 <OrderTable
                                   orders={here}
@@ -279,6 +280,33 @@ function SlotBadge({ used, max }: { used: number; max: number }) {
   );
 }
 
+/** One note per location when its prices are old or missing, instead of per row. */
+function MarketNote({ orders, now }: { orders: WatchedOrder[]; now: number }) {
+  const from = orders.reduce((m, w) => Math.max(m, w.pricesFrom), 0);
+  const errors = [...new Set(orders.map((w) => w.error).filter((e): e is string => !!e))];
+  if (from === 0 && errors.length === 0) return null;
+  return (
+    <div className="space-y-0.5 py-1 text-xs">
+      {from > 0 && (
+        <div className="text-orange-600 dark:text-orange-400">
+          ESI didn't answer: showing prices from {timeAgo(now - from)}.
+        </div>
+      )}
+      {errors.map((e) => (
+        <div key={e} className="text-red-600 dark:text-red-400" title={e}>
+          No market data for {orders.filter((w) => w.error === e).length} order(s): {shortError(e)}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** "ESI 504 Gateway Timeout for /markets/...: {...}" -> "ESI 504 Gateway Timeout". */
+function shortError(e: string): string {
+  const m = e.match(/^ESI \d{3}[^/:]*/);
+  return m ? m[0].replace(/ for$/, '').trim() : e;
+}
+
 function timeAgo(seconds: number): string {
   if (seconds < 60) return 'just now';
   if (seconds < 3600) return `${Math.floor(seconds / 60)} min ago`;
@@ -339,7 +367,6 @@ function OrderTable({ orders, now, copied, active, onCopy, onOpen }: OrderTableP
                 <div className="text-xs text-muted-foreground">
                   {w.volumeRemain}/{w.volumeTotal}
                 </div>
-                {w.error && <div className="text-xs text-red-600">{w.error}</div>}
               </td>
               <td className="py-2 text-right">{formatISK(w.price)}</td>
               <td className="py-2 text-right">

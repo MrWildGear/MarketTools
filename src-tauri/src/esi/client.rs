@@ -48,8 +48,26 @@ impl EsiClient {
         })
     }
 
-    /// GET a single page. `token` is an SSO access token for authed routes.
+    /// GET a single page, retrying when ESI or Tranquility is briefly
+    /// unavailable (502/503/504 or no response): after 2 s, then 5 s.
     async fn get_page(&self, path: &str, page: u32, token: Option<&str>) -> Result<CachedPage> {
+        let mut delays = RETRY_DELAYS.iter();
+        loop {
+            match self.fetch_page(path, page, token).await {
+                Err(e) if e.downcast_ref::<Transient>().is_some() => match delays.next() {
+                    Some(d) => {
+                        eprintln!("{e}; retrying in {}s", d.as_secs());
+                        tokio::time::sleep(*d).await;
+                    }
+                    None => return Err(e),
+                },
+                other => return other,
+            }
+        }
+    }
+
+    /// One attempt at GET a single page. `token` is an SSO access token for authed routes.
+    async fn fetch_page(&self, path: &str, page: u32, token: Option<&str>) -> Result<CachedPage> {
         let now_secs = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
             .unwrap_or_default()
@@ -77,7 +95,13 @@ impl EsiClient {
         if let Some(etag) = cached.as_ref().and_then(|c| c.etag.clone()) {
             req = req.header(header::IF_NONE_MATCH, etag);
         }
-        let resp = req.send().await.with_context(|| format!("GET {url}"))?;
+        let resp = match req.send().await {
+            Ok(r) => r,
+            Err(e) if e.is_timeout() || e.is_connect() => {
+                return Err(anyhow!(Transient(format!("No answer from ESI for {path}: {e}"))));
+            }
+            Err(e) => return Err(anyhow!(e).context(format!("GET {url}"))),
+        };
 
         let headers = resp.headers().clone();
         if let Some(remain) = header_i64(&headers, "x-esi-error-limit-remain") {
@@ -111,7 +135,14 @@ impl EsiClient {
             }
         } else {
             let body = resp.text().await.unwrap_or_default();
-            return Err(anyhow!("ESI {status} for {path}: {body}"));
+            let message = format!("ESI {status} for {path}: {body}");
+            if matches!(
+                status,
+                StatusCode::BAD_GATEWAY | StatusCode::SERVICE_UNAVAILABLE | StatusCode::GATEWAY_TIMEOUT
+            ) {
+                return Err(anyhow!(Transient(message)));
+            }
+            return Err(anyhow!(message));
         };
 
         self.cache.lock().await.insert(url, entry.clone());
@@ -160,6 +191,21 @@ impl EsiClient {
         Ok(())
     }
 }
+
+/// Waits before each retry of a request that ESI could not answer in time.
+const RETRY_DELAYS: [Duration; 2] = [Duration::from_secs(2), Duration::from_secs(5)];
+
+/// An error worth retrying: ESI or the game server was briefly unavailable.
+#[derive(Debug)]
+pub struct Transient(pub String);
+
+impl std::fmt::Display for Transient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Transient {}
 
 fn header_i64(headers: &header::HeaderMap, name: &str) -> Option<i64> {
     headers.get(name)?.to_str().ok()?.trim().parse().ok()
